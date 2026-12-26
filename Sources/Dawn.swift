@@ -1,0 +1,128 @@
+import AVFoundation
+import SwiftUI
+
+/// A real spring: it keeps its speed when its goal changes, so nothing ever starts or stops with a jolt.
+struct Coil { var x: Float = 0, v: Float = 0
+    /// A critically damped spring, solved exactly instead of in small steps: the same curve at any frame rate, no bounce, and a long soft end. A new goal never changes the speed at once.
+    mutating func ease(_ to: Float, _ response: Float, _ dt: Float) { let w = 2 * Float.pi / response, d = x - to, e = exp(-w * dt), k = (v + w * d) * dt; x = to + (d + k) * e; v = (v - w * k) * e }
+    mutating func pull(_ to: Float, _ response: Float, _ damping: Float, _ dt: Float) { let w = 2 * Float.pi / max(0.08, response), h = dt / 4; for _ in 0..<4 { v += (w * w * (to - x) - 2 * damping * w * v) * h; x += v * h } } }
+
+/// When the film has to travel somewhere, the picture itself tells it. Everything moves along the real depth of the scene:
+///  ring: the focus ring of one camera. It turns away from the distance towards you, on past the nearest thing until neither scene can be told from the other, and back again · come: at the far end of that turn the old place becomes the new one · pass: the sheen, a quiet band of light that glides from the front into the depth while the film loads · dawn: the film taking over.
+/// When the film is ready sooner, everything only moves faster from where it is. It never makes anyone wait.
+final class Sky {
+    var on = false, at = Date.distantPast, born = Date(), came = Date.distantPast, left = Date.distantPast, hop = false, nip = false; private(set) var from: Vista?, to: Vista?, over = true
+    private var ring = Coil(), goal = Coil(), dawn = Coil(), glow = Coil(), pass: Float = 0, lead: Float = 0, come: Float = 0
+    private var air = Coil(), breath: Float = 0   // how much the waiting blur breathes, and where in the breath it is
+    static let sigh: Float = 4.6                  // seconds for one breath
+    var haste: Float = 1   // a film that starts takes less time over it than a far jump
+    static let speed: Float = 1.12, loop: Float = 3.4, span = log(Float(15))   // speed: how fast the whole journey runs, the one place to change it · seconds for one pass of the sheen, and how far the ring turns
+    var gone: Date { left }
+    /// How far the new scene has taken over
+    private var here: Float { come * come * (3 - 2 * come) }
+    /// Where the lens is focused, in distances of the scene: 0 is the farthest thing, 1 the nearest, beyond that everything is out of focus. The eye judges blur by how many times larger it gets, so equal turns of the ring multiply it
+    var focus: Float {
+        let x = max(0, ring.x)
+        if hop || nip { return exp(x * Self.span) - 1.1 }
+        // Spend the first half of the throw inside the measured scene.
+        // Beyond the foreground the blur grows rapidly to hide the dissolve.
+        let beyond = max(0, (x - 0.42) / 0.58)
+        return -0.1 + 2.25 * x + 11.75 * beyond * beyond
+    }
+    /// So far out of focus that the player can change without anyone seeing it
+    var heavy: Bool { hop || come > 0 || ring.x > 0.66 }
+    private func anew() { come = 0 }
+    func turn(_ x: Bool, _ now: Date = Date(), way w: Float = 1) { guard x != on else { return }; on = x
+        if x { if over { anew(); ring = Coil(); goal = Coil(); glow = Coil(); air = Coil(); breath = 0; pass = 0; lead = 0; born = now; to = nil; from = nil; at = now } else { lead = min(0.8, max(0, ring.x)) }; came = now; dawn = Coil(); over = false } else { left = now } }
+    /// A sharper picture of the same place takes over without a seam, because both are still out of focus. Another place starts anew.
+    func see(from a: Vista?, to v: Vista?, _ now: Date = Date()) { if nip { if let a, a !== from { from = a; if to != nil { to = nil; come = 0 } }; if let v, v !== to { to = v }; return }; if from == nil || ring.x < 0.03 { from = a ?? from }; guard v !== to else { return }; if v == nil { if let o = to, come > 0.5 { from = o }; anew() }; to = v }
+    /// Once everything is sharp, the film itself is drawn.
+    var settled: Bool { !on && ring.x < 0.003 && come >= 1 }
+    /// A few seconds left or right, inside what is in memory: the lens only blinks. It lets go of the old picture with the key press, has the new one a moment later and is sharp again, while the film is already running. `joined`: macOS plays it by now, so nothing is needed any more.
+    private func blink(_ dt: Float, _ now: Date, _ joined: Bool, _ thin: Bool) -> Beam {   // thin: there is only one picture, so it stays soft until the film moves
+        if to != nil, ring.x > 0.09 || come > 0 || Motion.calm || now.timeIntervalSince(came) > 0.2 { come = Motion.calm ? 1 : min(1, come + dt / 0.10) }; let away = (come < 0.5 || thin) && !Motion.calm
+        ring.ease(away ? 0.27 : 0, away ? 0.26 : 0.36, dt); if !on, joined, ring.x < 0.004, come >= 1 || now.timeIntervalSince(left) > 1.5 { over = true }
+        var b = Beam(); b.time = Float(now.timeIntervalSince(born)); b.had = from == nil ? 0 : 1; b.here = to == nil ? 0 : here; b.focus = focus; return b
+    }
+    func step(_ now: Date, _ fill: Double, film: Bool = true, slow: Bool = false, clear: Bool = true, thin: Bool = false) -> Beam {   // film: its own frames can be drawn by now
+        let dt = Float(min(0.1, max(0, now.timeIntervalSince(at)))) * (hop || nip ? 1 : Self.speed * haste), waited = Float(now.timeIntervalSince(came)); at = now; if nip { return blink(dt, now, film && clear, thin) }
+        var aim: Float = 0, pace: Float
+        func change(_ t: Float) { if ring.x > (hop ? 0.3 : 0.72) || come > 0 { come = min(1, come + dt / t) } }
+        // The blur walks from the background towards you at one steady speed, slow enough to follow with the eye: 2.5 s for the whole way while the film loads, half of that once the new scene is there. Only when the nearest thing is reached does it go on into the deep blur
+        func walk(_ ready: Bool, _ end: Float) -> Float { lead += dt * (ready ? 0.40 : lead < 0.5 ? 0.20 : max(0, 0.8 - lead) * 0.667); return ready && lead >= 0.5 ? end : lead }
+        if on {
+            if let to, hop || come > 0 || to.exact || waited > 2.4 { change(hop ? 0.2 : 1.25); aim = hop ? 0.55 : walk(true, come < 1 ? 1 : 0.8); pace = hop ? 0.45 : lead < 0.5 ? 0.42 : 1.55 }
+            else { aim = hop ? 0.4 : walk(false, 0); pace = 0.42 }   // the old scene plays on while its background, then all of it, slowly goes out of focus
+        } else {
+            let s = Float(now.timeIntervalSince(left)), back = come > (hop ? 0.55 : 0.50) && to?.exact == true && !slow; if to != nil { change(hop ? 0.16 : 1.2) }
+            aim = back ? 0 : hop ? 0.55 : walk(true, 1); pace = back ? (hop ? 0.7 : 2.3) : hop ? 0.4 : lead < 0.5 ? 0.42 : 1.55
+            let lost = to?.exact != true && s > (hop ? 0.18 : 1.2); if film && (lost || settled || s > (hop ? 2 : 10)) || s > 11 { dawn.pull(1.06, hop ? 0.2 : 0.3, 1, dt); if dawn.x >= 1, clear || s > 12 { over = true } }
+        }
+        // Slow the lens through the subject, leaving the deep blend on its own clock.
+        if !hop, aim == 0 || lead >= 0.5 {
+            let zone = min(1, max(0, (0.60 - ring.x) / 0.25))
+            pace *= 1 + (aim == 0 ? 0.70 : 0.40) * zone * zone * (3 - 2 * zone)
+        }
+        goal.ease(aim, hop || aim == lead ? 0.22 : 0.45, dt); ring.ease(goal.x, pace, dt)   // the goal glides too, so even the push on the spring never starts or stops at once
+        let next = pass + dt / Self.loop, end = !on && Int(next) > Int(pass); if !end { pass = next }; glow.pull(hop || end || ring.x > 0.6 ? 0 : 1, 0.6, 1, dt)   // a pass that has begun is finished, also when the film is there
+        // Where it has to wait fully out of focus, the blur breathes: it opens and closes a little, slowly, and the light in it lifts a touch with it
+        let real = dt / (hop ? 1 : Self.speed * haste), waits = !Motion.calm && aim > 0.5 && ring.x > 0.5 && waited > 1.2
+        air.ease(waits ? 1 : 0, waits ? 1.6 : 0.7, real); breath = waits || air.x > 0.01 ? breath + real / Self.sigh : 0; let sigh = min(1, max(0, air.x)) * sin(2 * .pi * breath)
+        var b = Beam(); b.pass = pass.truncatingRemainder(dividingBy: 1); b.glow = min(1, max(0, glow.x)); b.time = Float(now.timeIntervalSince(born)); b.had = from == nil ? 0 : 1; b.here = to == nil ? 0 : here; b.focus = ring.x > 0.3 ? focus * (1 + 0.17 * sigh) : focus; b.breath = sigh
+        // Let the arriving highlights lead the return of detail. The wave finishes
+        // as focus reaches the background, independent of the buffering loop.
+        if !hop && !on && to?.exact == true && come > 0.5 && !slow {
+            let progress = min(1, max(0, 1 - ring.x / 0.74))
+            b.pass = 0.08 + 0.76 * progress
+            b.glow = 0.95 * sin(.pi * progress) * (2 * come - 1)
+        }
+        b.dawn = min(1, dawn.x); return b
+    }
+    var sharp: Bool { come >= 1 && ring.x < 0.002 }
+    func clear() { from = nil; to = nil; over = true; on = false }
+    /// The picture exactly as the film shows it, for measuring that both have the same brightness.
+    static var still: Beam { var b = Beam(); b.here = 1; b.focus = -0.1; return b }
+}
+
+struct LightView: NSViewRepresentable {
+    let net: Signal; let on: Bool, crop: Double, hdr: Bool, high: Bool
+    final class Pane: NSView {
+        let sky = Sky(), metal = CAMetalLayer(); weak var net: Signal?; var crop = 0.0, hdr = true, own = true, link: CADisplayLink?, shown = [false, false], cutting = false, at = CMTime.zero, drawn: CIImage?, scene: Vista?, rested = false, moving = false, taken = 0,   // moving: a short skip shows the running film again
+            seen: [(Double, Double)] = [], cost: [Double] = []; static let told = ProcessInfo.processInfo.environment["TEST_LAMP"] != nil
+        override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; metal.device = Lamp.shared.device; metal.pixelFormat = .rgba16Float; metal.colorspace = Lamp.space; metal.edrMetadata = .hdr10(minLuminance: 0.005, maxLuminance: 1000, opticalOutputScale: 203); metal.isOpaque = false; metal.framebufferOnly = true; metal.maximumDrawableCount = 2; metal.isHidden = true; layer?.addSublayer(metal) }
+        required init?(coder: NSCoder) { fatalError() }
+        override func hitTest(_ p: NSPoint) -> NSView? { nil }
+        override func layout() { super.layout(); CATransaction.begin(); CATransaction.setDisableActions(true); metal.frame = bounds; let s = min(window?.backingScaleFactor ?? 2, CGFloat(Lamp.wide) / max(bounds.width, 1)); metal.contentsScale = s; let z = CGSize(width: max(1, bounds.width * s), height: max(1, bounds.height * s)); if metal.drawableSize != z { metal.drawableSize = z }; CATransaction.commit() }
+        func set(_ on: Bool, _ film: Bool, _ high: Bool) { let wide = film || high; if film != own { own = film; metal.edrMetadata = film ? .hdr10(minLuminance: 0.005, maxLuminance: 1000, opticalOutputScale: 203) : nil }; if wide != hdr || metal.preferredDynamicRange != (wide ? .high : .standard) { hdr = wide; metal.preferredDynamicRange = wide ? .high : .standard }; if on { let nip = net.map { n in MainActor.assumeIsolated { n.blink } } ?? false; if !sky.on || nip != sky.nip { sky.hop = net.map { n in MainActor.assumeIsolated { n.hop } } ?? false; sky.nip = nip; sky.haste = net.map { n in MainActor.assumeIsolated { n.start } } ?? false ? 1.9 : 1 } }; sky.turn(on, way: net.map { n in MainActor.assumeIsolated { n.way } } ?? 1); if on, link == nil { layout(); let l = displayLink(target: self, selector: #selector(tick)); l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60); l.add(to: .main, forMode: .common); link = l } }
+        override func viewDidMoveToWindow() { if window == nil { rest() } }
+        private func rest() { if Self.told, let a = seen.first { print("shown speed, every 0.1 s: " + stride(from: 0.0, to: (seen.last!.0 - a.0), by: 0.1).map { t in let x = seen.last { $0.0 - a.0 <= t }!, y = seen.last { $0.0 - a.0 <= t + 0.1 }!; return String(format: "%.0f", (y.1 - x.1) * 1000) }.joined(separator: " ") + String(format: " (100 is normal), first picture at %.2f s", a.1)); seen = []; Depth.shared.tell(); let t = cost.sorted(); cost = []; if !t.isEmpty { print(String(format: "light: %d frames, usually %.1f ms, nearly all under %.1f ms, slowest %.1f ms", t.count, t[t.count / 2], t[t.count * 95 / 100], t.last!)) } }; link?.invalidate(); link = nil; metal.isHidden = true; sky.clear(); shown = [false, false]; drawn = nil; scene = nil; moving = false; Lamp.shared.rest(); if let net { MainActor.assumeIsolated { net.left = nil; net.ahead = nil; net.start = false; net.old = nil; taken = 0; net.ease(); net.lit = false } } }   // the pictures are large, so they never stay
+        @objc func tick() { MainActor.assumeIsolated { let t0 = CACurrentMediaTime(); var t1 = t0; defer { if Self.told { let t2 = CACurrentMediaTime(); if t2 - t0 > 0.010 { print(String(format: "   slow frame: %.0f ms, %.0f of them waiting for a drawable, ring %.2f", (t2 - t0) * 1000, (t1 - t0) * 1000, sky.focus)) } } }
+            guard let net, bounds.width > 1 else { return }; var b: Beam, from: Vista?, to: Vista?; let s0 = sky.on ? 0 : Date().timeIntervalSince(sky.gone)
+            if let p = net.pin { b = Sky.still; b.veil = net.veil; to = p } else { sky.see(from: net.left, to: net.ahead); b = sky.step(Date(timeIntervalSinceNow: max(0, (link?.targetTimestamp ?? 0) - CACurrentMediaTime())), net.fill, film: shown[1] || net.live == nil || sky.to?.exact != true && s0 > 0.4, slow: net.slow, clear: s0 < 0.1 || net.shows, thin: net.relay?.thin == true && !moving && Date().timeIntervalSince(sky.came) < 0.9); net.heavy = sky.heavy; if sky.over { return rest() }; from = sky.from; to = sky.to }; if !sky.on, from == nil && to == nil { return rest() }
+            if sky.nip, sky.sharp, rested, to != nil, scene === from { let h = CACurrentMediaTime() + 0.012; if net.joined || net.relay == nil ? !(net.live?.hasNewPixelBuffer(forItemTime: CMTime(seconds: net.clock?() ?? 0, preferredTimescale: 60000)) ?? true) : net.relay?.frame(net.relay?.now(h)) === drawn { return } }   // sharp again: only a new picture of the film is worth drawing
+            rested = sky.nip && sky.sharp; guard from != nil || to != nil, Lamp.shared.scene != nil, let d = metal.nextDrawable(), let c = Lamp.shared.queue.makeCommandBuffer() else { return }; t1 = CACurrentMediaTime()
+            // Both ends of the journey are the running film itself, taken for the very moment this frame is shown
+            net.lit = true; var live: [MTLTexture?] = [nil, nil]; if sky.nip {   // the new scene runs from its first picture on: out of memory, and then from macOS, both in step
+                if scene !== from { scene = from; shown[1] = false; drawn = nil; moving = false }; let h = link?.targetTimestamp ?? CACurrentMediaTime()
+                if to != nil, net.joined || net.relay == nil, let o = net.live, let t = net.clock.map({ CMTime(seconds: $0() + max(0, h - CACurrentMediaTime()) * 0.5, preferredTimescale: 60000) }), let p = o.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: &at) { shown[1] = Lamp.shared.film(p, 1, in: c) != nil; moving = true; if Self.told { seen.append((CACurrentMediaTime(), at.seconds)) } }
+                else if to != nil, let i = net.relay?.frame(net.relay?.now(h)), i !== drawn { drawn = i; shown[1] = Lamp.shared.film(i, 1, in: c) != nil }
+                live[1] = shown[1] ? Lamp.shared.last(1) : nil } else { do { let k = net.pin != nil ? 1 : !sky.on ? (to?.exact == true ? 1 : -1) : net.running && !net.start && from != nil ? 0 : -1
+                if k >= 0, let o = net.live, let l = link { let t = net.clock.map { CMTime(seconds: $0() + max(0, l.targetTimestamp - CACurrentMediaTime()) * 0.5, preferredTimescale: 60000) } ?? o.itemTime(forHostTime: l.targetTimestamp); if !shown[k] || o.hasNewPixelBuffer(forItemTime: t), let p = o.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: &at) { if Self.told, k == 1 { seen.append((CACurrentMediaTime(), at.seconds)) }; shown[k] = Lamp.shared.film(p, k, in: c) != nil
+                    if net.pin == nil, !cutting, !sky.settled, let v = k == 0 ? from : to { cutting = true; var s = v.scale; DispatchQueue.global(qos: .userInteractive).async { [weak self] in let d = Lamp.shared.depth(p, &s); DispatchQueue.main.async { self?.cutting = false; if let d { v.depth = d; v.scale = s } } } } } }   // depth for the frame that is on screen now
+                if net.start, from != nil, let i = net.old?.now, i.1 != taken { taken = i.1; shown[0] = Lamp.shared.film(i.0, 0, in: c) != nil }
+                if sky.on, k != 1 { shown[1] = false }; live = [0, 1].map { shown[$0] ? Lamp.shared.last($0) : nil } } }
+            b.whole = net.pin != nil && net.veil == 0 ? 0 : live[1] != nil && (net.pin != nil || !sky.on) ? 2 : sky.on && from?.exact == true ? 1 : 0; b.own = net.pin != nil || sky.settled ? 1 : 0
+            b.size = SIMD2(Float(metal.drawableSize.width), Float(metal.drawableSize.height)); let k = metal.contentsScale, a = net.aspect, hug = abs(bounds.width / bounds.height / a - 1) < 0.005, w = hug ? bounds.width : min(bounds.width, bounds.height * a), h = hug ? bounds.height : w / a
+            b.frame = SIMD4(Float((bounds.midX - w / 2) * k), Float((bounds.midY - h / 2) * k), Float(w * k), Float(h * k)); b.aspect = Float(a); b.crop = Float(crop); b.calm = Motion.calm ? 1 : 0
+            b.room = hdr && net.pin == nil ? Float(min(1.6, max(0, (window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1) - 1))) : 0
+            Lamp.shared.draw(d.texture, b, from: from, to: to, live: live, in: c); c.present(d); if Self.told { c.addCompletedHandler { b in let t = (b.gpuEndTime - b.gpuStartTime) * 1000; DispatchQueue.main.async { [weak self] in self?.cost.append(t) } } }; c.commit(); if metal.isHidden { metal.isHidden = false }
+        } }
+    }
+    func makeNSView(context: Context) -> Pane { let v = Pane(); v.net = net; return v }
+    func updateNSView(_ v: Pane, context: Context) { v.net = net; v.crop = crop; v.set(on, hdr, high) }
+}
+
+struct Dawn: View {
+    @ObservedObject var net: Signal; let crop: Double, hdr: Bool; var high = false   // hdr: the film itself is. high: the light may go above white on any film
+    var body: some View { LightView(net: net, on: net.waiting || net.travelling || net.recall || net.blink, crop: crop, hdr: hdr, high: high).allowsHitTesting(false).accessibilityElement().accessibilityLabel(net.waiting || net.travelling || net.recall ? "Loading" : "") }
+}

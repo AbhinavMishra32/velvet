@@ -1,0 +1,22 @@
+import AVFoundation
+
+/// The sound between two places. Very quiet and very deep: it opens as the old scene winds down, breathes while you are on the way, and rises away as the new one wakes up. Made on the fly, nothing is recorded.
+final class Hum {
+    static let shared = Hum(); private let q = DispatchQueue(label: "hum", qos: .userInitiated); private var engine: AVAudioEngine?, stopping: DispatchWorkItem?; let tone = Tone(48000)
+    final class Tone { let rate: Float; var level: Float = 0, open: Float = 0, wantLevel: Float = 0, wantOpen: Float = 0, pace: Float = 0.5; private var t: Float = 0, a = [Float](repeating: 0, count: 6), p: (Float, Float, Float) = (0, 0, 0), seed: UInt32 = 0x2545F491
+        init(_ r: Float) { rate = r }
+        private func noise() -> Float { seed ^= seed << 13; seed ^= seed >> 17; seed ^= seed << 5; return Float(Int32(bitPattern: seed)) / Float(Int32.max) }
+        func fill(_ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>, _ n: Int) { let step = 1 / (rate * max(0.05, pace)), tau = 2 * Float.pi
+            for i in 0..<n { level += (wantLevel - level) * step * 2.2; open += (wantOpen - open) * step * 1.6; t += 1 / rate; if t > 3600 { t = 0 }
+                let cut = 90 * pow(2, open * 4.6), k = 1 - exp(-tau * cut / rate), low = 41 * (1 + 0.5 * open); p.0 += low / rate; p.1 += low * 1.5 / rate; p.2 += low * 2.004 / rate; if p.0 > 1 { p.0 -= 1 }; if p.1 > 1 { p.1 -= 1 }; if p.2 > 1 { p.2 -= 1 }
+                a[0] += (noise() - a[0]) * k; a[1] += (a[0] - a[1]) * k; a[2] += (a[1] - a[2]) * k; a[3] += (noise() - a[3]) * k; a[4] += (a[3] - a[4]) * k; a[5] += (a[4] - a[5]) * k   // air: noise through a soft filter, a little different in each ear
+                let gain = 1 / sqrt(max(0.004, k)), swell = 0.82 + 0.18 * sin(tau * 0.31 * t), deep = 0.5 * sin(tau * p.0) + 0.22 * sin(tau * p.1) + 0.12 * sin(tau * p.2), body = deep * (1 - 0.7 * open) * swell
+                l[i] = tanh((body + a[2] * gain * 0.42) * level); r[i] = tanh((body + a[5] * gain * 0.42) * level) } }
+    }
+    private func start() { stopping?.cancel(); guard engine == nil, ProcessInfo.processInfo.environment["SNAPSHOTS"] == nil else { return }; let e = AVAudioEngine(), f = AVAudioFormat(standardFormatWithSampleRate: Double(tone.rate), channels: 2)!, tone = tone
+        let s = AVAudioSourceNode(format: f) { _, _, n, out in let b = UnsafeMutableAudioBufferListPointer(out); guard b.count == 2, let l = b[0].mData?.assumingMemoryBound(to: Float.self), let r = b[1].mData?.assumingMemoryBound(to: Float.self) else { return noErr }; tone.fill(l, r, Int(n)); return noErr }
+        e.attach(s); e.connect(s, to: e.mainMixerNode, format: f); if (try? e.start()) != nil { engine = e } }
+    /// `loud` keeps it below the film, and silent when the film is.
+    func sink(_ loud: Float) { q.async { [self] in tone.pace = 0.7; tone.wantLevel = 0.075 * loud; tone.wantOpen = 0.12; if tone.level < 0.001 { tone.open = 0.75 }; start() } }
+    func rise() { q.async { [self] in tone.pace = 0.55; tone.wantOpen = 1; tone.wantLevel = 0; let w = DispatchWorkItem { [weak self] in self?.engine?.stop(); self?.engine = nil }; stopping?.cancel(); stopping = w; q.asyncAfter(deadline: .now() + 2.5, execute: w) } }
+}

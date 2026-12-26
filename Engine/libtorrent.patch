@@ -1,0 +1,78 @@
+--- a/include/libtorrent/aux_/torrent.hpp
++++ b/include/libtorrent/aux_/torrent.hpp
+@@ -624,6 +624,10 @@
+ 		bool is_paused() const;
+ 		bool is_torrent_paused() const { return m_paused; }
+ 		void force_recheck();
++
++		// AtmosCinema: forget a piece and free its storage, so it can be
++		// downloaded again later. Does nothing while the piece is being hashed.
++		void evict_piece(piece_index_t index);
+ 		void save_resume_data(resume_data_flags_t flags);
+ 
+ 		bool need_save_resume_data(resume_data_flags_t flags) const
+--- a/include/libtorrent/torrent_handle.hpp
++++ b/include/libtorrent/torrent_handle.hpp
+@@ -698,6 +698,7 @@
+ 		// The torrent will be placed last in queue, i.e. its queue position
+ 		// will be the highest of all torrents in the session.
+ 		void force_recheck() const;
++		void evict_piece(piece_index_t index) const; // AtmosCinema
+ 
+ 		// the disk cache will be flushed before creating the resume data.
+ 		// This avoids a problem with file timestamps in the resume data in
+--- a/src/torrent_handle.cpp
++++ b/src/torrent_handle.cpp
+@@ -778,6 +778,11 @@
+ 		async_call(&aux::torrent::force_recheck);
+ 	}
+ 
++	void torrent_handle::evict_piece(piece_index_t const index) const
++	{
++		async_call(&aux::torrent::evict_piece, index);
++	}
++
+ 	void torrent_handle::resume() const
+ 	{
+ 		async_call(&aux::torrent::resume);
+--- a/src/torrent.cpp
++++ b/src/torrent.cpp
+@@ -4704,6 +4704,38 @@
+ 	// piece, it just does all the torrent-level accounting that needs to
+ 	// happen. It may not be called twice for the same piece (if it is,
+ 	// file_progress will assert)
++	void torrent::evict_piece(piece_index_t const index)
++	{
++		TORRENT_ASSERT(is_single_thread());
++		if (m_abort || !m_storage || !valid_metadata() || !has_picker()
++			|| index < piece_index_t(0) || index >= torrent_file().end_piece()) return;
++
++		bool const had = m_picker->have_piece(index);
++		// all blocks are in, but the hash isn't back yet. Try again later
++		if (!had && m_picker->is_piece_finished(index)) return;
++
++#ifndef TORRENT_DISABLE_STREAMING
++		remove_time_critical_piece(index);
++#endif
++		m_picker->set_piece_priority(index, dont_download);
++		m_picker->we_dont_have(index);
++
++		if (had)
++		{
++			inc_stats_counter(counters::num_have_pieces, -1);
++			if (!m_file_progress.empty())
++			{
++				m_file_progress.clear();
++				m_file_progress.init(*m_picker, m_torrent_file->layout());
++			}
++			for (auto* p : m_connections) p->write_dont_have(index);
++			update_gauge();
++			state_updated();
++		}
++		m_ses.disk_thread().async_clear_piece(m_storage, index, [](piece_index_t) {});
++		m_ses.deferred_submit_jobs();
++	}
++
+ 	void torrent::we_have(piece_index_t const index, bool const loading_resume)
+ 	{
+ 		TORRENT_ASSERT(is_single_thread());

@@ -1,0 +1,54 @@
+import SwiftUI
+
+/// When the film has to travel somewhere, the picture itself tells it. Light drains out of the old place, shadows first. In the new one the brightest things catch it first, and it spreads into the shadows as the film arrives.
+/// The lens finds the people, then the world behind them, and then the film simply moves on from that very frame.
+final class Sky {
+    var on = false, came = Date.distantPast, at = Date.distantPast, born = Date(); private(set) var b = Beam(), from: Vista?, to: Vista?, over = true; private var sharp = Date.distantPast
+    func turn(_ x: Bool, _ now: Date = Date()) { guard x != on else { return }; on = x; if x { if over { b = Beam(); to = nil; from = nil; came = now; at = now }; b.dawn = 0; over = false } }
+    /// A better picture of the same place takes over without a seam, because both are still out of focus. Another place starts dark.
+    func see(from a: Vista?, to v: Vista?, _ now: Date = Date()) { if from == nil || b.dusk < 0.1 { from = a }; guard v !== to else { return }
+        if v == nil { if let o = to { from = o; b.dusk = 0.25 }; b.here = 0; b.light = 0; b.near = 0; b.far = 0; sharp = .distantPast } else if v!.exact, !(to?.exact ?? false) { sharp = now }; to = v }
+    func step(_ now: Date, _ fill: Double) -> Beam {
+        let dt = Float(min(0.05, max(0, now.timeIntervalSince(at)))); at = now; func ease(_ v: inout Float, _ to: Float, _ t: Float) { v += (to - v) * (1 - exp(-dt / t)) }
+        b.time = Float(now.timeIntervalSince(born).truncatingRemainder(dividingBy: 3600)); b.had = from == nil ? 0 : 1
+        if on { ease(&b.dusk, 1, 0.17); ease(&b.drift, 1, 0.3) }
+        if to != nil { ease(&b.here, 1.02, 0.2); ease(&b.light, on ? 0.2 + 0.8 * Float(fill) : 1.02, on ? 0.3 : 0.13)
+            let s = Float(now.timeIntervalSince(sharp)), clear = to!.exact && sharp != .distantPast; ease(&b.near, clear ? 1 : 0, 0.13); if clear, s > 0.14 || !to!.people { ease(&b.far, on ? 0.72 : 1, on ? 0.34 : 0.13) } }
+        if !on { ease(&b.drift, 0, 0.12); b.dawn += dt * (0.7 + b.dawn * 3.2); if b.dawn >= 1.02 { over = true } }
+        return b
+    }
+}
+
+struct LightView: NSViewRepresentable {
+    let net: Signal; let on: Bool, crop: Double
+    final class Pane: NSView {
+        let sky = Sky(), metal = CAMetalLayer(); weak var net: Signal?; var crop = 0.0, link: CADisplayLink?
+        override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; metal.device = Lamp.shared.device; metal.pixelFormat = .bgra8Unorm_srgb; metal.colorspace = CGColorSpace(name: CGColorSpace.sRGB); metal.isOpaque = false; metal.framebufferOnly = true; metal.maximumDrawableCount = 2; metal.isHidden = true; layer?.addSublayer(metal) }
+        required init?(coder: NSCoder) { fatalError() }
+        override func hitTest(_ p: NSPoint) -> NSView? { nil }
+        override func layout() { super.layout(); CATransaction.begin(); CATransaction.setDisableActions(true); metal.frame = bounds; let s = min(window?.backingScaleFactor ?? 2, 1920 / max(bounds.width, 1)); metal.contentsScale = s; let z = CGSize(width: max(1, bounds.width * s), height: max(1, bounds.height * s)); if metal.drawableSize != z { metal.drawableSize = z }; CATransaction.commit() }
+        func set(_ on: Bool) { sky.turn(on); if on, link == nil { layout(); let l = displayLink(target: self, selector: #selector(tick)); l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60); l.add(to: .main, forMode: .common); link = l } }
+        override func viewDidMoveToWindow() { if window == nil { rest() } }
+        private func rest() { link?.invalidate(); link = nil; metal.isHidden = true }
+        @objc func tick() {
+            guard let net, bounds.width > 1 else { return }; sky.see(from: MainActor.assumeIsolated { net.left }, to: MainActor.assumeIsolated { net.ahead }); let fill = MainActor.assumeIsolated { net.fill }; var b = sky.step(Date(), fill); if sky.over { return rest() }
+            guard Lamp.shared.scene != nil, let d = metal.nextDrawable(), let c = Lamp.shared.queue.makeCommandBuffer() else { return }
+            b.size = SIMD2(Float(metal.drawableSize.width), Float(metal.drawableSize.height)); let k = metal.contentsScale, a = MainActor.assumeIsolated { net.aspect }, hug = abs(bounds.width / bounds.height / a - 1) < 0.005, w = hug ? bounds.width : min(bounds.width, bounds.height * a), h = hug ? bounds.height : w / a
+            b.frame = SIMD4(Float((bounds.midX - w / 2) * k), Float((bounds.midY - h / 2) * k), Float(w * k), Float(h * k)); b.aspect = Float(a); b.crop = Float(crop); b.centre = sky.to?.centre ?? b.centre; b.calm = Motion.calm ? 1 : 0
+            Lamp.shared.draw(d.texture, b, from: sky.from, to: sky.to, in: c); c.present(d); c.commit(); if metal.isHidden { metal.isHidden = false }
+        }
+    }
+    func makeNSView(context: Context) -> Pane { let v = Pane(); v.net = net; return v }
+    func updateNSView(_ v: Pane, context: Context) { v.net = net; v.crop = crop; v.set(on) }
+}
+
+struct Dawn: View {
+    @ObservedObject var net: Signal; let crop: Double; @StateObject private var told = Told()
+    final class Told: ObservableObject { @Published var on = false }
+    var body: some View { ZStack { LightView(net: net, on: net.waiting || net.travelling, crop: crop); Words(net: net, told: told) }.allowsHitTesting(false)
+        .task(id: net.waiting || net.travelling) { if net.waiting || net.travelling { try? await Task.sleep(for: .seconds(2.5)); if !Task.isCancelled { told.on = true } } else { told.on = false } }   // words only when it takes long
+        .accessibilityElement().accessibilityLabel(net.waiting ? "Loading" : "") }
+    private struct Words: View { @ObservedObject var net: Signal; @ObservedObject var told: Told
+        var body: some View { Text(net.stream == nil ? "Loading" : net.peers == 0 ? "Looking for people sharing it" : net.speed < 1000 ? "Waiting for \(net.crowd)" : net.rate).font(.system(size: 15, weight: .semibold)).monospacedDigit().contentTransition(.numericText()).animation(Motion.small, value: net.rate)
+            .foregroundStyle(.white).shadow(color: .black.opacity(0.55), radius: 7).padding(.horizontal, 20).fixedSize().frame(height: 26).offset(y: told.on ? 0 : 28).animation(Motion.small, value: told.on).clipped() } }
+}

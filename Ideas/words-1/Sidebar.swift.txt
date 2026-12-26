@@ -1,0 +1,117 @@
+import SwiftUI
+
+/// One picture on black. To show another one the lens lets go of it, the picture changes while it is nothing but light, and then the focus comes back.
+final class Focus: ObservableObject {
+    struct Shot { let key: String, picture: CGImage }
+    @Published private(set) var shot: Shot?
+    @Published private(set) var near = false       // in focus
+    private var turn: Task<Void, Never>?, want = ""
+    /// Shows the first of these pictures that exists.
+    @MainActor func look(_ links: [String?], px: Int, after ms: Int = 0) {
+        let all = links.compactMap { $0 }.filter { !$0.isEmpty }, key = all.joined(separator: "|"); guard key != want else { return }; want = key; turn?.cancel()
+        turn = Task { @MainActor in
+            if ms > 0 { try? await Task.sleep(for: .milliseconds(ms)); guard !Task.isCancelled else { return } }
+            guard let first = all.first else { shot = nil; near = false; return }
+            if shot?.key != first {
+                let began = Date(); if near { withAnimation(Motion.blur) { near = false } }
+                var s: CGImage?; for l in all { s = await Images.shared.load(l, px); if s != nil { break } }; guard !Task.isCancelled, let s else { return }
+                let left = 170 + Int(began.timeIntervalSinceNow * 1000); if shot != nil, left > 0 { try? await Task.sleep(for: .milliseconds(left)) }; guard !Task.isCancelled else { return }
+                shot = Shot(key: first, picture: s); try? await Task.sleep(for: .milliseconds(30)); guard !Task.isCancelled else { return }
+            }
+            withAnimation(Motion.focus) { near = true } }
+    }
+}
+extension Motion {
+    static let blur: Animation? = calm ? nil : .timingCurve(0.4, 0, 0.7, 1, duration: 0.17)     // the lens lets go
+    static let focus: Animation? = calm ? nil : .spring(response: 0.62, dampingFraction: 0.94)  // and finds its place, without hunting
+}
+
+/// Where the pointer is. Kept apart, so that only what is under it redraws.
+final class Hand: ObservableObject {
+    @Published var on = false
+    @Published var over: Int?
+    private var wait: Task<Void, Never>?, been = false
+    /// Resting at the window's left edge brings a hidden sidebar out over the page. It goes again once the pointer has been on it and left.
+    @MainActor func edge(_ p: CGPoint?, _ b: Browser) {
+        func soon(_ ms: Int, _ on: Bool) { guard wait == nil else { return }; wait = Task { @MainActor [weak self] in try? await Task.sleep(for: .milliseconds(ms)); guard !Task.isCancelled else { return }; self?.wait = nil; self?.been = false; b.glance(on) } }
+        func calm() { wait?.cancel(); wait = nil }
+        guard b.peek else { been = false; if let p, p.x < 5, p.y > 60, !b.shown { soon(90, true) } else { calm() }; return }
+        if let p, p.x < Sidebar.wide + 20 { been = true; calm() } else if p == nil { soon(600, false) } else if been { soon(220, false) }
+    }
+}
+
+/// The dark the films rise out of, under the words of the sidebar. The fall-off is long and starts and ends without a corner, so there is no place where it begins.
+struct Dusk: View {
+    @ObservedObject var b: Browser; let high: CGFloat; static let wide: CGFloat = 520
+    static let fall = LinearGradient(stops: (0...24).map { i in let x = Double(i) / 24, t = min(1, max(0, (x - 0.14) / 0.86)); return .init(color: .black.opacity(0.94 * (1 - t * t * t * (t * (t * 6 - 15) + 10))), location: x) }, startPoint: .leading, endPoint: .trailing)
+    var body: some View { let wall = b.inside || b.place == .home && !b.searching   // the other pages stand beside the words, so there the dark is short
+        Self.fall.frame(width: Self.wide, height: high).scaleEffect(x: wall ? 1 : 0.53, anchor: .leading).animation(Motion.travel, value: wall).offset(x: b.shown ? 0 : -Self.wide - 20).animation(Motion.travel, value: b.shown).allowsHitTesting(false).accessibilityHidden(true) }
+}
+
+/// The sidebar is type over the wall: no panel, no edge, no icons. The places are words at different distances from the lens. The one you are in is near and large, and the pointer pulls the focus from word to word. What there is to watch stays on the wall.
+struct Sidebar: View {
+    @ObservedObject var b: Browser; @ObservedObject var d: Diary; let high: CGFloat, play: (Visit, Double) -> Void
+    @ObservedObject private var hand = Sidebar.hand; @FocusState private var typing: Bool
+    static let hand = Hand(), wide: CGFloat = 250, left: CGFloat = 30, near: CGFloat = 50, far: CGFloat = 35
+    static let words = ["Search", "Home", "History", "Settings"]
+    private var here: Int { b.place == .settings ? 3 : b.place == .history ? 2 : b.searching ? 0 : 1 }
+    private var rest: Visit? { d.visits.first { !$0.done } }
+    var body: some View {
+        let here = here, eye = CGFloat(hand.over ?? here), looking = hand.over != nil, shown = b.shown, top = max(92, high * 0.15), all = Self.near + Self.far * CGFloat(Self.words.count - 1)
+        ZStack(alignment: .topLeading) {
+            Group {
+                Color.clear.frame(width: Self.wide, height: all).contentShape(Rectangle()).onContinuousHover { if case .active(let p) = $0 { point(p.y / all) } else { leave() } }.onTapGesture { p in go(word(p.y / all)) }
+                ForEach(Self.words.indices, id: \.self) { i in let off = abs(CGFloat(i) - eye), k = max(0, 1 - off), size = 0.62 + 0.38 * k + (looking ? 0.09 * max(0, 1 - abs(off - 1)) : 0)
+                    Group { if i == 0 { search } else { Text(Self.words[i]).fixedSize() } }.font(.system(size: 32, weight: .bold)).frame(width: Self.wide - Self.left, height: Self.near, alignment: .leading)
+                        .scaleEffect(size, anchor: .leading).blur(radius: looking && i != here ? min(2, off * 0.65) - (k > 0 ? k * 0.65 : 0) : 0).opacity(i == here && looking ? max(k, 0.9) : 0.6 + 0.4 * k)
+                        .frame(height: Self.far + (Self.near - Self.far) * k).offset(x: Self.left, y: CGFloat(i) * Self.far + (Self.near - Self.far) * min(1, max(0, CGFloat(i) - eye))).allowsHitTesting(i == 0 && b.searching)
+                        .accessibilityElement(children: i == 0 ? .contain : .ignore).accessibilityLabel(Self.words[i]).accessibilityAddTraits(i == here ? [.isButton, .isSelected] : .isButton).accessibilityAction { go(i) } }
+            }.offset(y: top).animation(Motion.reach, value: here)
+            if let v = rest, high > 520 { back(v).frame(maxHeight: .infinity, alignment: .bottom) }
+        }.frame(width: Self.wide, height: high, alignment: .topLeading).offset(x: shown ? 0 : -Self.wide - 20).animation(Motion.travel, value: shown)
+            .foregroundStyle(.white).allowsHitTesting(shown).accessibilityHidden(!shown)
+    }
+    /// Every word owns an equal share of the height, so none moves away from under the pointer.
+    private func word(_ y: CGFloat) -> Int { min(Self.words.count - 1, max(0, Int(y * CGFloat(Self.words.count)))) }
+    private func point(_ y: CGFloat) { let i = word(y); if hand.over != i { withAnimation(Motion.reach) { hand.over = i } } }
+    private func leave() { withAnimation(Motion.reach) { hand.over = nil } }
+    private func go(_ i: Int) { switch i { case 0: if !b.searching || b.open != nil { b.toggleSearch() }; case 1: b.home(); case 2: b.turn(to: .history); default: b.turn(to: .settings) } }
+    /// The word itself is what you type into.
+    private var search: some View {
+        TextField("Search", text: $b.query, prompt: Text("Search").foregroundStyle(.white.opacity(b.searching ? 0.45 : 1))).textFieldStyle(.plain).focused($typing).disabled(!b.searching || !b.shown).help("Search (⌘K)")
+            .onChange(of: b.query) { b.queryChanged() }.onChange(of: b.searching && b.shown) { _, on in Task { @MainActor in try? await Task.sleep(for: .milliseconds(60)); typing = on } }
+    }
+    /// The way back into the scene you left. It reads like the player: play, the line, what is left.
+    private func back(_ v: Visit) -> some View {
+        Button { play(v, v.at) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(v.headline).font(.system(size: 20, weight: .bold)).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                if let e = v.episode { Text(v.title.name).font(.system(size: 13, weight: .semibold)).lineLimit(1); Text(e.place).font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.7)) }
+                HStack(spacing: 9) { Image(systemName: "play.fill").font(.system(size: 14)); ZStack(alignment: .leading) { Capsule().fill(.white.opacity(0.28)); Capsule().fill(.white).frame(width: max(4, 100 * v.share)) }.frame(width: 100, height: 4); Text("\(Past.words(v.long - v.at))").font(.system(size: 13, weight: .medium)).monospacedDigit().foregroundStyle(.white.opacity(0.75)).fixedSize() }.padding(.top, 9)
+            }.multilineTextAlignment(.leading).padding(.leading, Self.left).padding(.bottom, 28).padding(.top, 40).frame(width: 238, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(Press(deep: 0.98)).contextMenu { Button("Play from the Beginning") { play(v, 0) }; Button("Remove from History") { d.remove(v) } }.accessibilityLabel("Continue \(v.headline), \(v.title.name)")
+    }
+}
+
+/// A film as a line: filled up to where you left, and bright where it ran.
+struct Line: View {
+    let v: Visit, wide: CGFloat, bright: Bool
+    var body: some View { ZStack(alignment: .leading) { Capsule().fill(.white.opacity(0.22)); Capsule().fill(.white.opacity(0.36)).frame(width: max(4, wide * v.share))
+        ForEach(Array(v.joined.enumerated()), id: \.offset) { _, p in let a = v.long > 0 ? p.lowerBound / v.long : 0, b = v.long > 0 ? min(1, p.upperBound / v.long) : 0; Capsule().fill(.white.opacity(bright ? 1 : 0.7)).frame(width: max(4, wide * (b - a))).offset(x: wide * a) } }.frame(width: wide, height: 4) }
+}
+
+/// The two plain buttons beside the window's own. The first one travels with the sidebar.
+struct Head: View {
+    @ObservedObject var b: Browser; let gone: Bool; @FocusState private var typing: Bool
+    var body: some View {
+        let shown = b.shown, film = b.open != nil && b.place != .settings, back = b.open != nil || b.zoom < 0.4 && b.place == .home && !b.searching || !shown && b.place != .home, start: CGFloat = b.full ? 12 : 86, field = b.searching && !shown && b.open == nil
+        ZStack(alignment: .topLeading) {
+            LinearGradient(colors: [.black.opacity(0.5), .black.opacity(0.3), .clear], startPoint: .top, endPoint: .bottom).frame(height: 100).offset(y: shown && !film ? -110 : 0).allowsHitTesting(false)   // keeps the buttons readable on bright pictures
+            Button { b.toggleStrip() } label: { Image(systemName: "sidebar.leading").font(.system(size: 16, weight: .medium)).frame(width: 36, height: 36).contentShape(Rectangle()) }.buttonStyle(Press()).help(shown ? "Hide Sidebar (⌃⌘S)" : "Show Sidebar (⌃⌘S)").accessibilityLabel(shown ? "Hide Sidebar" : "Show Sidebar").offset(x: start, y: 8)
+            Button { b.back() } label: { Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold)).frame(width: 36, height: 36).contentShape(Rectangle()) }.buttonStyle(Press()).help("Back (Esc)").offset(x: start + 38, y: back ? 8 : -50).allowsHitTesting(back).accessibilityHidden(!back)
+            // while the sidebar is away, what you search for is typed up here, in the same words
+            TextField("Search", text: $b.query, prompt: Text("Search").foregroundStyle(.white.opacity(0.45))).textFieldStyle(.plain).font(.system(size: 32, weight: .bold)).focused($typing).disabled(!field).frame(width: 460, height: 44).offset(x: Flow.side, y: field ? 42 : -80).animation(Motion.travel, value: field).allowsHitTesting(field).accessibilityHidden(!field)
+                .onChange(of: field) { _, on in Task { @MainActor in try? await Task.sleep(for: .milliseconds(60)); typing = on } }
+        }.shadow(color: .black.opacity(0.35), radius: 4).foregroundStyle(.white).frame(maxWidth: .infinity, alignment: .topLeading).offset(y: gone ? -120 : 0).animation(shown ? Motion.rise : Motion.sink, value: shown).animation(Motion.travel, value: back).animation(Motion.travel, value: gone)
+    }
+}

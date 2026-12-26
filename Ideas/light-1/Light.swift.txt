@@ -1,0 +1,121 @@
+import AppKit
+import CoreImage
+import MetalKit
+import SwiftUI
+import Vision
+
+/// A picture prepared for the light: sharp pixels, who is in front, and the world behind them with the people taken out.
+final class Vista {
+    let picture, front, behind, order: MTLTexture, centre: SIMD2<Float>, people: Bool, exact: Bool, night: Float   // night: how much of its light a scene keeps while it waits, so a dark scene can still be made out
+    init(picture: MTLTexture, front: MTLTexture, behind: MTLTexture, order: MTLTexture, centre: SIMD2<Float>, people: Bool, exact: Bool, night: Float) { self.night = night; self.picture = picture; self.front = front; self.behind = behind; self.order = order; self.centre = centre; self.people = people; self.exact = exact }
+}
+
+/// Everything the light needs to know for one frame.
+struct Beam { var size = SIMD2<Float>(1, 1), frame = SIMD4<Float>(0, 0, 1, 1), centre = SIMD2<Float>(0.5, 0.5); var time: Float = 0, dusk: Float = 0, here: Float = 0, light: Float = 0, near: Float = 0, far: Float = 0, dawn: Float = 0, drift: Float = 0, crop: Float = 0, had: Float = 0, calm: Float = 0, aspect: Float = 1.78, nightA: Float = 0.2, nightB: Float = 0.2 }
+
+/// Draws the light on the graphics chip. The shader is compiled once in the background when the app starts, because there is no Xcode here to do it earlier.
+final class Lamp {
+    static let shared = Lamp()
+    let device = MTLCreateSystemDefaultDevice()!, queue: MTLCommandQueue; private(set) var scene: MTLRenderPipelineState?, split: MTLRenderPipelineState?
+    private let work = DispatchQueue(label: "vista", qos: .userInitiated), loader: MTKTextureLoader, ci = CIContext(options: [.cacheIntermediates: false]); private(set) var none: MTLTexture
+    private init() {
+        queue = device.makeCommandQueue()!; loader = MTKTextureLoader(device: device); let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false); none = device.makeTexture(descriptor: d)!; none.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: [UInt8](repeating: 0, count: 4), bytesPerRow: 4)
+        work.async { [self] in
+            guard let l = try? device.makeLibrary(source: Self.code, options: nil) else { return }
+            func pipe(_ f: String, _ p: MTLPixelFormat) -> MTLRenderPipelineState? { let d = MTLRenderPipelineDescriptor(); d.vertexFunction = l.makeFunction(name: "sheet"); d.fragmentFunction = l.makeFunction(name: f); d.colorAttachments[0].pixelFormat = p; return try? device.makeRenderPipelineState(descriptor: d) }
+            let a = pipe("scene", .bgra8Unorm_srgb), b = pipe("split", .rgba16Float); DispatchQueue.main.async { self.scene = a; self.split = b }
+            _ = self.people(CIImage(color: .gray).cropped(to: CGRect(x: 0, y: 0, width: 480, height: 270)))   // loads macOS's model now, so the first jump doesn't wait for it
+        }
+    }
+    static var error: String? { do { _ = try shared.device.makeLibrary(source: code, options: nil); return nil } catch { return "\(error)" } }
+
+    /// Finds the people in a picture. Runs on this Mac only.
+    private func people(_ i: CIImage) -> CVPixelBuffer? {
+        let r = VNGeneratePersonSegmentationRequest(); r.qualityLevel = .balanced; r.outputPixelFormat = kCVPixelFormatType_OneComponent8; try? VNImageRequestHandler(ciImage: i).perform([r]); return r.results?.first?.pixelBuffer
+    }
+    func prepare(_ i: CGImage, exact: Bool, _ done: @escaping (Vista) -> Void) { work.async { [self] in if let v = make(i, exact: exact) { DispatchQueue.main.async { done(v) } } } }
+    func make(_ i: CGImage, exact: Bool) -> Vista? {
+        guard let split = split ?? DispatchQueue.main.sync(execute: { self.split }), let pic = try? loader.newTexture(cgImage: i, options: [.SRGB: true, .generateMipmaps: true, .allocateMipmaps: true, .textureUsage: MTLTextureUsage.shaderRead.rawValue]) else { return nil }
+        let field = order(i); let k = 480 / CGFloat(i.width), small = CIImage(cgImage: i).transformed(by: CGAffineTransform(scaleX: k, y: k)); var mask = none, share = 0.0, mid = SIMD2<Float>(0.5, 0.45)
+        if let b = people(small) {
+            CVPixelBufferLockBaseAddress(b, .readOnly); defer { CVPixelBufferUnlockBaseAddress(b, .readOnly) }; let w = CVPixelBufferGetWidth(b), h = CVPixelBufferGetHeight(b), row = CVPixelBufferGetBytesPerRow(b), p = CVPixelBufferGetBaseAddress(b)!; let q = p.assumingMemoryBound(to: UInt8.self)
+            var n = 0.0, x = 0.0, y = 0.0; for a in stride(from: 0, to: h, by: 4) { for c in stride(from: 0, to: w, by: 4) { let v = Double(q[a * row + c]) / 255; if v > 0.5 { n += 1; x += Double(c); y += Double(a) } } }; share = n * 16 / Double(w * h)
+            if share > 0.012, share < 0.8 { mid = SIMD2(Float(x / n / Double(w)), Float(y / n / Double(h))); let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r8Unorm, width: w, height: h, mipmapped: true); d.usage = .shaderRead; if let t = device.makeTexture(descriptor: d) { t.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: p, bytesPerRow: row); mask = t } } }
+        // the world without the people: their place is filled from around them later, by the blur itself
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 640, height: max(2, 640 * i.height / i.width), mipmapped: true); d.usage = [.renderTarget, .shaderRead]; d.storageMode = .private
+        guard let back = device.makeTexture(descriptor: d), let c = queue.makeCommandBuffer() else { return nil }
+        if mask !== none, let m = c.makeBlitCommandEncoder() { m.generateMipmaps(for: mask); m.endEncoding() }
+        let r = MTLRenderPassDescriptor(); r.colorAttachments[0].texture = back; r.colorAttachments[0].loadAction = .dontCare; r.colorAttachments[0].storeAction = .store
+        if let e = c.makeRenderCommandEncoder(descriptor: r) { e.setRenderPipelineState(split); e.setFragmentTexture(pic, index: 0); e.setFragmentTexture(mask, index: 1); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding() }
+        if let m = c.makeBlitCommandEncoder() { m.generateMipmaps(for: back); m.endEncoding() }; c.commit(); c.waitUntilCompleted()
+        return Vista(picture: pic, front: mask, behind: back, order: field?.0 ?? none, centre: mid, people: mask !== none, exact: exact, night: field?.1 ?? 0.2)
+    }
+    /// Which parts catch the light when. Every brightness becomes the share of the picture that is darker, so the light fills exactly as much of the frame as has arrived, in a night scene as well as on snow.
+    /// Then it is spread out, because light doesn't stop at an outline.
+    private func order(_ i: CGImage) -> (MTLTexture, Float)? {
+        let w = 192, h = 108; var g = [UInt8](repeating: 0, count: w * h), n = [Float](repeating: 0, count: 256); g.withUnsafeMutableBytes { let c = CGContext(data: $0.baseAddress, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0); c?.interpolationQuality = .high; c?.draw(i, in: CGRect(x: 0, y: 0, width: w, height: h)) }
+        for v in g { n[Int(v)] += 1 }; var s: Float = 0, r = n; for k in 0..<256 { r[k] = (s + n[k] / 2) / Float(w * h); s += n[k] }
+        let raw = g.map { 0.7 * r[Int($0)] + 0.3 * Float($0) / 255 }
+        func soft(_ f: [Float], _ k: Int) -> [Float] { var a = f; for _ in 0..<3 { var b = a
+            for y in 0..<h { var t: Float = 0; for x in -k...k { t += a[y * w + min(max(x, 0), w - 1)] }; for x in 0..<w { b[y * w + x] = t / Float(2 * k + 1); t += a[y * w + min(x + k + 1, w - 1)] - a[y * w + max(x - k, 0)] } }
+            for x in 0..<w { var t: Float = 0; for y in -k...k { t += b[min(max(y, 0), h - 1) * w + x] }; for y in 0..<h { a[y * w + x] = t / Float(2 * k + 1); t += b[min(y + k + 1, h - 1) * w + x] - b[max(y - k, 0) * w + x] } } }; return a }
+        let near = soft(raw, 2), far = soft(raw, 11); var mix = (0..<(w * h)).map { 0.42 * near[$0] + 0.58 * far[$0] }; let lo = mix.min()!, hi = mix.max()!; mix = mix.map { ($0 - lo) / max(0.05, hi - lo) }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r16Float, width: w, height: h, mipmapped: false); d.usage = .shaderRead; guard let t = device.makeTexture(descriptor: d) else { return nil }
+        let f = mix.map { Float16($0) }; t.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: f, bytesPerRow: w * 2)
+        let mean = g.reduce(Float(0)) { $0 + pow(Float($1) / 255, 2.2) } / Float(w * h); return (t, min(0.62, max(0.13, 0.034 / max(mean, 0.001))))
+    }
+
+    func draw(_ target: MTLTexture, _ b: Beam, from a: Vista?, to v: Vista?, in c: MTLCommandBuffer) {
+        guard let scene else { return }; let r = MTLRenderPassDescriptor(); r.colorAttachments[0].texture = target; r.colorAttachments[0].loadAction = .clear; r.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0); r.colorAttachments[0].storeAction = .store
+        guard let e = c.makeRenderCommandEncoder(descriptor: r) else { return }; var b = b; b.nightA = a?.night ?? 0.2; b.nightB = v?.night ?? 0.2; e.setRenderPipelineState(scene); e.setFragmentBytes(&b, length: MemoryLayout<Beam>.stride, index: 0)
+        for (k, t) in [a?.picture, v?.picture, v?.front, v?.behind, a?.order, v?.order].enumerated() { e.setFragmentTexture(t ?? none, index: k) }
+        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding()
+    }
+
+    static let code = """
+    #include <metal_stdlib>
+    using namespace metal;
+    struct Beam { float2 size; float4 frame; float2 centre; float time, dusk, here, light, near, far, dawn, drift, crop, had, calm, aspect, nightA, nightB; };
+    struct V { float4 at [[position]]; float2 uv; };
+    constexpr sampler smooth(filter::linear, mip_filter::linear, address::clamp_to_edge);
+    vertex V sheet(uint i [[vertex_id]]) { float2 p = float2((i << 1) & 2, i & 2); V o; o.at = float4(p * float2(2, -2) + float2(-1, 1), 0, 1); o.uv = p; return o; }
+    fragment float4 split(V v [[stage_in]], texture2d<float> pic [[texture(0)]], texture2d<float> front [[texture(1)]]) {
+        float m = smoothstep(0.02, 0.4, front.sample(smooth, v.uv, level(2)).r); return float4(pic.sample(smooth, v.uv).rgb * (1 - m), 1 - m); }
+    float hash(float2 p) { return fract(52.9829189 * fract(dot(p, float2(0.06711056, 0.00583715)))); }
+    // A lens, not a smear: light is added up over a round opening, so bright points open into discs.
+    float4 lens(texture2d<float> t, float2 uv, float r, float aspect, float turn) {
+        if (r < 0.0006) return t.sample(smooth, uv, level(0)); float lod = max(0.0, log2(r * float(t.get_width()) * 0.42)); float4 s = 0;
+        for (int i = 0; i < 20; ++i) { float a = float(i) * 2.39996323 + turn, d = sqrt((float(i) + 0.5) / 20.0) * r; s += t.sample(smooth, uv + float2(cos(a), sin(a) * aspect) * d, level(lod)); } return s / 20.0; }
+    float order(texture2d<float> t, float2 uv, float turn) { float d = 0; for (int i = 0; i < 6; ++i) { float a = float(i) * 1.0471976 + turn; d += t.sample(smooth, uv + float2(cos(a), sin(a) * 1.78) * 0.005).r; }
+        return clamp((1.0 - d / 6.0) * 0.74 + (uv.x * 0.86 + uv.y * 0.14) * 0.26, 0.0, 1.0); }   // 0: the first to catch the light. Mostly contrast, and a little from left to right, so it still travels
+    float reach(float o, float p, float w) { return 1.0 - smoothstep(-w, w, o - (p * (1.0 + 2.0 * w) - w)); }
+    fragment float4 scene(V v [[stage_in]], constant Beam& b [[buffer(0)]], texture2d<float> orderA [[texture(4)]], texture2d<float> orderB [[texture(5)]],
+                          texture2d<float> was [[texture(0)]], texture2d<float> pic [[texture(1)]], texture2d<float> front [[texture(2)]], texture2d<float> behind [[texture(3)]]) {
+        float2 q = (v.uv * b.size - b.frame.xy) / b.frame.zw; if (any(q < 0.0) || any(q > 1.0)) return float4(0);
+        float2 uv = float2(q.x, mix(b.crop, 1.0 - b.crop, q.y)); float n = hash(v.at.xy), turn = n * 6.2831853;
+        // the place being left: light drains out of the shadows first and the bright parts hold on longest, while it falls out of focus
+        float oa = b.had > 0.5 ? order(orderA, uv, turn) : q.x, gone = reach(1.0 - oa, b.dusk, 0.3);
+        float wa = b.calm > 0.5 ? 0.3 : pow(0.5 + 0.5 * cos(6.2831853 * (b.time / 2.8 - oa * 1.1)), 4.0);
+        float3 ca = b.had > 0.5 ? lens(was, (uv - 0.5) * (1.0 - 0.05 * b.dusk) + 0.5, 0.03 * b.dusk, b.aspect, turn).rgb * b.nightA * (0.75 + 0.75 * wa) : float3(0.012 + 0.012 * wa); float3 col = ca; float cover = gone * (b.had > 0.5 ? 1.0 : 0.72);
+        if (b.here > 0.001) {
+            // the place ahead: two layers at their own depth. They come together as the lens finds them, the people first and then their world
+            float2 c = float2(b.centre.x, b.centre.y), sway = float2(sin(b.time * 0.42), cos(b.time * 0.31) * 0.5) * 0.0035 * b.drift;
+            float2 ub = (uv - c) / (1.0 + 0.085 * b.drift) + c - sway * 1.6, uf = (uv - c) / (1.0 + 0.030 * b.drift) + c + sway;
+            float rb = 0.034 * (1.0 - b.far), rf = 0.022 * (1.0 - b.near);
+            float4 w = lens(behind, ub, rb, b.aspect, turn); float3 world = w.rgb / max(w.a, 0.02); world = mix(world, pic.sample(smooth, ub, level(0)).rgb, smoothstep(0.86, 1.0, b.far));
+            float m = lens(front, uf, rf * 0.55, b.aspect, turn).r; m = smoothstep(0.08, 0.92, m); float3 person = lens(pic, uf, rf, b.aspect, turn).rgb;
+            float o = order(orderB, mix(ub, uf, m), turn), lit = reach(o, b.light, 0.34), edge = lit * (1.0 - lit) * 4.0;
+            float wave = b.calm > 0.5 ? 0.25 : pow(0.5 + 0.5 * cos(6.2831853 * (b.time / 2.6 - o * 1.2)), 4.0);
+            float dim = b.nightB * (0.72 + 0.4 * b.light + 0.75 * wave * (1.0 - b.light)); float power = mix(dim, 1.0, lit * lit * (0.35 + 0.65 * lit)) + edge * edge * 0.16 * (1.0 - b.dawn);
+            float3 cool = mix(float3(0.80, 0.92, 1.12), float3(1.0), lit);   // night is a little blue, daylight is the film's own colour
+            world *= power * mix(0.80, 1.0, b.far); person *= mix(power, min(1.0, power * 1.25), 1.0 - b.near);
+            float rim = m * (1.0 - m) * 4.0 * (1.0 - b.far) * (0.04 + 0.16 * edge); float3 cb = (mix(world, person, m) + world * rim) * cool;
+            float h = reach(o, b.here, 0.36); col = mix(ca, cb, h); cover = max(cover, h);
+            cover *= 1.0 - reach(o, b.dawn, 0.3);
+        } else cover *= 1.0 - reach(oa, b.dawn, 0.3);
+        // macOS lays this over the film with ordinary screen values, not with light, so the colour is weighed the same way. Otherwise the picture flares up while the film takes over
+        float3 e = max(col + (n - 0.5) / 700.0, 0.0); e = select(1.055 * pow(e, 1.0 / 2.4) - 0.055, e * 12.92, e <= 0.0031308) * cover;
+        return float4(select(pow((e + 0.055) / 1.055, 2.4), e / 12.92, e <= 0.04045), cover);
+    }
+    """
+}

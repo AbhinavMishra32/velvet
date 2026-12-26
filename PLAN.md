@@ -1,0 +1,102 @@
+# AtmosCinema (working name)
+
+A native Mac app with an Apple TV-style interface, real Dolby Atmos, and add-ons in the open Stremio format.
+
+## Rules
+- **Lightweight.** No Electron and no built-in browser. SwiftUI and Apple's own player only.
+- Video is decoded in hardware and never re-encoded when Apple's player supports the format.
+- Helper processes (FFmpeg, streaming server) run only during playback and stop with it.
+- Stream data is kept in a small, capped buffer, not written to disk as a full copy.
+- **Everything inside the app.** libtorrent, OpenSSL and FFmpeg ship inside AtmosCinema.app. Running it never needs Homebrew, Stremio or any other install. The build fails if anything links outside the app or macOS.
+- **One window.** The player opens over the current page in the same window. Back returns to the same place. No separate player window.
+- **Only movement.** No fades, dissolves or page transitions. Everything travels from one place to another, and goes back the way it came.
+- Memory and CPU use are measured at every step, and a step isn't done if they get worse without a good reason.
+- The badge shows what is really playing, read from the audio itself, never from the file name.
+
+## Direction
+Its own app, not a Stremio client. No account, no Stremio branding, nothing synced. It understands the open Stremio add-on format, so any add-on works by pasting its link.
+
+## Steps
+1. **Player** (seeking done; subtitles, Atmos and Dolby Vision checks to do)
+2. **Add-ons, version list, smart Play**
+3. **Torrent engine (working, Sintel tested; larger 4K files to test):** libtorrent, pieces held in a small memory buffer around the playhead, evicted as you watch, gone when you stop. Personal, non-commercial project, so TorrServer's (GPL) cache design can be reused; if the app is ever shared, GPL terms apply to any code taken from it.
+4. **Library:** Continue Watching, resume, next episode, own folders. Stored only on this Mac.
+5. **Sound panel** and polish
+
+## Known limits
+- Apple controls speaker placement for Atmos, so distance and immersion only apply to 5.1 and 7.1.
+- Apple has no TrueHD decoder. Those tracks play as 7.1 without height.
+- Rebuilding the engine needs Homebrew's boost and openssl headers on this Mac. Running the app doesn't.
+
+## Testing
+Use generated clips and freely available Atmos and HDR demo clips.
+
+## Design now
+- Home is the `Wall`, full window, with the name of each row in white at the corner of its film. The even rows (`Shelf`) are gone and kept in `Ideas/home-3-shelf`.
+- **Sidebar** (`Sidebar.swift`): one surface with two shapes, our own, in the look of macOS 27: edge to edge, the Mac's `.sidebar` material sampled from the films beneath it, never floating with a gap (that was Tahoe) and never grey glass. Sizes measured on Apple's TV app: 220 wide, rows 32, text 13, headings 17. ⌃⌘S or its button lets it roll up and flow to the top, where Home opens into the four kinds of films; the bar follows the wall. Over a film it is away and comes back from its edge. The left form has places and what you haven't finished, never categories. Earlier looks, all rejected: `Ideas/dock-1` (glass bubbles), `strip-1` (pictures), `panel-1` (picture behind it), `words-1` (large words on black).
+- **A film's page** (`Page.swift`) scrolls. The picture stays behind all of it and melts into its own colours from below (`glow`, made once per film, dark enough for white and grey text). First screen: title, kind, story, Play and the episode strip, which is liked and stays as it is. Below: cast and crew with photos (a click finds everything they made), about, rating, information, and what the chosen version gives you. No boxes, no second background.
+- **Trailers** (`Preview.swift`): the film in front of you, on the wall and on its page, changes from artwork into its trailer with a pull of focus, silent, after a moment of rest. Sound and more room are at the top right. Black bars that are part of the video are cropped, the first seconds and the credits are skipped. It is one player for the whole app and it holds still when the window is covered. Off in Settings under Picture.
+- **History** (`Diary.swift`): every sitting with title, episode, place, time and the version it was played in, only on this Mac (`history/`). Continuing uses the same version. The next episode is looked up near the end of the one before, in the copy that carries on best: same pack, then the add-on's own series mark, then the same makers, then the same formats and size.
+- Episodes go by their own names: "A Tricki Case" large, "All Creatures Great & Small · Season 1 · Episode 4" small. Seasons use their real names where they have one (TVmaze).
+- Settings and History are pages of their own. Settings is the Mac's own grouped form.
+- **Wall and search** (`Shelves.swift`): up to 18 rows of 30 titles out of the whole catalogue, no title twice, refreshed every 12 hours. Search understands names, people, kinds and years ("90s horror", "tom hanks").
+- Where things come from: titles, pictures and people from Stremio's catalogue (its newer half, `cinemeta-live`, has photos and roles; the older one dates and awards), trailers by Trailerio, a public Stremio add-on. Only the number of the title is sent.
+- Glass: Liquid Glass only on small floating controls, always with a dark layer beneath it.
+- **Versions** (the round button beside Play): a short panel. One word per choice (Recommended, Sharpest, Best Sound, Fastest, Smaller, Your Pick), format badges under it, size and peers on the right. No sentences. More opens the full list: six and a half rows, fixed columns, no Surround badge. Taller was rejected as too long. The synopsis leaves to the left and the cast to the right, whole, before the panel stands there. Copies are sorted once, when they arrive. Earlier panels: `Ideas/versions-1` to `versions-3`, all rejected.
+- Play turns into Apple's Continue button when a title is unfinished: play sign, small bar, time left, no words.
+- **Opening** (`Overture.swift`, `arrive` and `emerge` in `Player.swift`): the trailer goes on playing behind the loading words, or the artwork stands there, both clear and gently dimmed, for as long as the film loads. Only when the film really runs, the lens of the jump carries the running trailer into it. Black first pictures are passed over. Back leaves the trailer running on the page. Format logos no longer fly in (rejected, `Ideas/logos-1`), they are only at their place in the player. Earlier: `Ideas/opening-1`.
+- Player shows the output device icon and format logos directly on the picture, without explanations.
+- Small panels open in about a quarter of a second.
+- Player: large title and controls directly on the picture; only small pieces are glass.
+- Audio: switching prepares the new track first, then swaps at the same moment.
+- Subtitles: read from the film along with the video, or from add-ons. OpenSubtitles is built in and is asked only when the list is opened.
+- Converted video goes through named pipes, never files. The early fetch while dragging never competes with the player's own requests.
+
+## Still to do
+- Picture subtitles (PGS), TrueHD and DTS sound, faster jumps to parts that aren't loaded.
+- Try audio and subtitle switching on a real 4K torrent; trackpad feel.
+- Age ratings: none of the open sources used has them.
+
+## Player, 25 Dec
+- Window takes the film's own shape while it plays (no black areas), and its old shape back afterwards. Full screen keeps the screen's shape. Black bars recorded into a file are found from the timeline pictures (several must agree; the narrowest seen wins) and cropped.
+- Top: Back. Lower left: title with format logos. Lower right: download (torrents), audio and subtitles as plain icons like the playback ones (a glass pill was rejected). Below: playback and timeline. No output device (removed on request). Hovering the timeline moves nothing.
+- `Reel.swift`: timeline pictures. One keyframe read at its seek position, decoded by VideoToolbox at 480 px, kept as JPEG in memory (max 900 per film). Torrents: loaded parts are saved as they pass; others are fetched only with 12 s in reserve.
+- After a click in the timeline, a button above the old spot goes back there. It leaves after 8 s.
+- Timeline shading: loaded film is bright, moments with only a saved picture glow softly. Files on this Mac show neither.
+- No knob on the timeline (tried, rejected): a plain bar that fills up to where you are.
+- Hover preview of torrents shows vertical bars filling up (a thin line felt dead).
+- Formats: one line of matching letters beside the title, Dolby symbol drawn as a shape. They show only what is really used.
+- Settings: HDR on/off (Apple tone-maps to standard), Atmos and surround or stereo, spoken language, subtitles.
+- In the player, Sound and Picture has Atmos or stereo and HDR switches that change the film as it plays.
+- The formats are the button for Sound and Picture, on the right with the other controls. The title stands alone.
+- Loading has no bar. The words rise letter by letter and fill with light as the film loads; numbers roll.
+- The version you choose is the one that plays. It is never swapped automatically; if it does not start, another is offered by name.
+- Series: no menus. A season lies across the page as slices, one per episode; the one under the pointer unfolds. Seasons slide sideways. Old menu kept in Ideas/episodes-1-menu.
+- Loading bars: light runs forward through what the engine is really asking for (stream_next); strong now, faint later, still when not wanted.
+- Catching up: no spinner and no card. Dusk over the frame, light fills it as data arrives, then the film moves on (Dawn.swift). The preview card opens only for the pointer.
+- Springs are named by purpose in Motion (push/lift, reach, panel/tuck, jump, rise/sink, travel). Leaving is always quicker and calmer than coming. First set kept in Ideas/springs-1.
+- Only proud formats are badges (4K, HDR, Dolby). Stereo, surround and HD are only named inside the panels.
+- No error screen. A version that fails brings the film's page back, one sentence says why, and Play holds the closest one. Nothing starts by itself.
+
+## The jump, 26 Dec (the main show)
+- Look (Abhinav's choice, 26 Dec): one camera lens. Focus walks slowly from the background towards you, then everything sinks into a deep blur with lamps opening into discs of light. In there the new scene comes in through the depth, farthest places first, its glowing parts a little earlier. Focus then returns from the nearest thing into the distance. A sheen glides from front to back and catches on lit surfaces.
+- One place for each control: `Sky.speed` (whole journey, 1.12), `walk` (0.20 a second while loading, 0.40 once the new scene is there), `loop` (sheen), `gain` in the shader (sheen strength, 0.28), `ring` / `defocus` (softness), `turned` (the change through the depth).
+- The players change places only once the picture is deep in the blur (`Sky.heavy`, at most 2.6 s), so the old scene never freezes in sight. This costs a quick jump about 0.4 s (4K film: 2.3 to 2.5 s until it moves, 1.95 s before).
+- Rejected: cut-outs along the depth map, zoom or camera movement, grain, frames made by ML, blur everywhere at once (also one spring for the whole picture), a blur that hurries, slow motion, a low-to-high pitch at the start, bleached faces from too much sheen.
+- Depth: Apple's small Depth Anything V2 (19 MB) on the Neural Engine, about 40 ms a frame, only during a jump, at one fixed place in Caches. A cut in the film resets its scale. New readings glide in over a few frames, otherwise the sheen flickers.
+- Lens: Apple's own Cinematic lens (macOS 27) up to its limit, beyond that our own round, linear-light defocus at 960 wide.
+- Two players, also for MP4: the next one gets ready out of sight with its own layer under the picture from the start. A layer given to a running player often stays black. `Surface.look` replaces a layer that still has no picture.
+- Sound (`Tape.swift`): only the film's own. The old scene sinks in pitch to silence, the new one starts muffled at its normal pitch and clears.
+- Earlier looks are kept in `Ideas/`; `slow-focus-1-liked` is the first one Abhinav called nice.
+- Open: timeline pictures where nothing is loaded still take 2 to 3 s on a slow connection.
+
+## The light in the lens, 26 Dec
+- **Sheen** (`lamp` in `Light.swift`): one soft lamp that travels through the scene, not a band at one distance. Every place gets a position in space from the soft depth. Surfaces catch the lamp by how near it is and which way they face; the air around it glows, added up exactly along the line of sight, and ends where something stands in front. That shows where it is without lines around things. Contrast follows it, taken only from the picture's own brightness. Highlights go above white where the screen can, on every film.
+- Rejected: a band at one distance and anything that compares a place with its neighbours (`Ideas/sheen-edges-1`), both draw outlines.
+- **Breathing** (`Sky.sigh`): where it has to wait fully blurred, the blur opens and closes by about a sixth over 4.6 s, with a touch of light.
+- `TEST_PART=sheen` draws the lamp on still pictures, `TEST_SHADER` reads the light program from a file.
+
+## Freezes to avoid
+- Never ask Apple's player for the time, the chosen tracks or its state on the main thread while it loads. It can answer after a second.
+- The sound output must be awake before the player starts (`Tape.warm`). Otherwise the player waits for it, and the app waits for the player.
+- Ten seconds left or right in loaded film come out of memory, picture and sound, while the player catches up behind (`Relay`, `Quick`).

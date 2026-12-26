@@ -1,0 +1,489 @@
+import SwiftUI
+import AVFoundation
+
+final class PlayerModel: ObservableObject {
+    @Published var visible = false
+    @Published var onStage = false   // the view has travelled down to the player
+    @Published var ready = false
+    @Published var playing = false
+    @Published var time = 0.0
+    @Published var duration = 0.0
+    @Published var error: String?
+    @Published var sound = ""
+    @Published var picture = ""
+    @Published var title = ""
+    @Published var controls = true   // view state lives here: @State needs Xcode's macro plug-in
+    private var hide: Task<Void, Never>?
+    @Published var progress = ""
+    @Published var loaded = 0.0      // how close the film is to starting, 0 to 1
+    @Published var detail = ""       // the small line: peers and speed
+    /// Says what a starting torrent is doing, and only ever moves forward. The amount needed is estimated from the size: both ends of the file and the first seconds.
+    @MainActor private func tell(_ s: StreamStatus) {
+        let need = Double(4 << 20) + Double(s.size) / 7200 * 10, part = s.state == 0 ? min(0.06, Double(s.peers) * 0.01) : 0.08 + 0.9 * (1 - exp(-1.5 * Double(s.received) / max(need, 1))); if part > loaded { loaded = part }
+        let words = loaded > 0.74 ? "Almost ready" : loaded > 0.1 ? "Loading your \(thing)" : "Connecting"
+        let small = s.peers == 0 ? "" : (s.peers == 1 ? "1 peer" : "\(s.peers) peers") + (s.speed < 2000 ? "" : "  ·  \(ByteCountFormatter.string(fromByteCount: s.speed, countStyle: .file))/s")
+        if words != progress { progress = words }; if small != detail { detail = small }
+    }
+    @Published var objects = 0       // Atmos elements, read from the sound track itself
+    // MARK: sound and subtitles
+    enum Tray { case none, audio, text, net }
+    @Published var tray = Tray.none; private(set) var trayFace = Tray.text
+    @Published var audios: [Track] = []
+    @Published var texts: [Track] = []
+    @Published var found: [Track] = []       // subtitles add-ons have for this film
+    @Published var audio: String?
+    @Published var text: String?
+    @Published var looking = false
+    @Published var problem = ""
+    @Published var direct = false            // Apple's player reads this file by itself
+    let captions = Captions(), show = Show()
+    /// Set by Play: asks add-ons for subtitles, only when the list is opened.
+    var library: (() async -> [Track])?
+    private var asked = false, swapping = false, fetch: Task<Void, Never>?, ticker: Any?, groups: [AVMediaCharacteristic: AVMediaSelectionGroup] = [:]
+    @MainActor func show(_ t: Tray) {
+        if t != .none { trayFace = t }; withAnimation(t == .none || tray == t ? Motion.tuck : Motion.panel) { tray = tray == t ? .none : t }; wake()
+        if tray == .text, !asked, let library { asked = true; looking = true; Task { @MainActor in let f = await library(); withAnimation(Motion.travel) { found = f; looking = false } } }
+    }
+    /// Switches the sound. The current one keeps playing until the new one is ready at the same moment.
+    @MainActor func hear(_ t: Track) {
+        guard t.ok, audio != t.id, ready, !swapping else { return }
+        if direct { if let g = groups[.audible], t.index < g.options.count { player.currentItem?.select(g.options[t.index], in: g); audio = t.id; sound = t.format }; return }
+        guard let old = engine else { return }; let before = audio; audio = t.id; swapping = true
+        load = Task { @MainActor in
+            var m = old.media; m.use(t); let e = Engine(m, limit: stream == nil ? 160 << 20 : 48 << 20); defer { swapping = false }
+            do {
+                let url = try await e.start(at: time + 0.8); try Task.checkCancellation(); guard engine === old else { e.stop(); return }
+                let at = player.currentTime().seconds, on = player.timeControlStatus != .paused; engine = e; listen(e); if let x = text, x.hasPrefix("in/") { e.subtitles(texts.first { $0.id == x }?.index) }
+                let item = AVPlayerItem(url: url); item.allowedAudioSpatializationFormats = Taste.stereo ? [] : .multichannel; item.preferredForwardBufferDuration = 20; watch = nil; player.pause(); player.replaceCurrentItem(with: item); old.stop()
+                while item.status == .unknown { try await Task.sleep(for: .milliseconds(10)) }
+                guard item.status == .readyToPlay else { throw Failure(item.error?.localizedDescription ?? "This sound track couldn't be played.") }
+                await item.seek(to: CMTime(seconds: target ?? at, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero); if on, !leaving { player.playImmediately(atRate: 1) }
+                objects = e.atmosObjects; sound = e.atmosObjects > 0 ? "Dolby Atmos" : t.atmos ? "5.1 Surround" : t.format; if ProcessInfo.processInfo.environment["SNAPSHOTS"] == nil { UserDefaults.standard.set(t.lang, forKey: "audioLanguage") }
+            } catch is CancellationError { e.stop() } catch { if engine === old { e.stop(); audio = before } else { fail(error.localizedDescription) } }
+        }
+    }
+    /// Whether this film has more than stereo, and more than standard brightness, to switch off.
+    var roomy: Bool { direct ? sound != "Stereo" && sound != "Mono" : (audios.first { $0.id == audio }.map { $0.atmos || $0.channels > 2 } ?? false) }
+    var bright: Bool { picture.contains("HDR") || picture.contains("HLG") || picture.contains("Dolby Vision") }
+    /// Atmos or stereo, for the film that is playing. macOS changes over within a fifth of a second while the picture keeps running.
+    @MainActor func space(stereo: Bool) { Taste.store.set(stereo ? "stereo" : "full", forKey: "space"); player.currentItem?.allowedAudioSpatializationFormats = stereo ? [] : .multichannel }
+    @MainActor func read(_ t: Track?, remember: Bool = true) {
+        fetch?.cancel(); captions.clear(); captions.shift = 0; problem = ""; text = t?.id; if remember { UserDefaults.standard.set(t?.lang ?? "", forKey: "textLanguage") }
+        if direct, let g = groups[.legible] { player.currentItem?.select(t.flatMap { $0.link == nil && $0.index < g.options.count ? g.options[$0.index] : nil }, in: g) }
+        engine?.subtitles(t?.link == nil ? t?.index : nil); guard let t, let link = t.link, let u = URL(string: link) else { return }
+        fetch = Task { @MainActor in
+            var r = URLRequest(url: u); r.timeoutInterval = 20
+            let d = try? await URLSession.shared.data(for: r).0; guard !Task.isCancelled else { return }
+            let c = d.flatMap { $0.count < 8 << 20 ? Cue.read(String(data: $0, encoding: .utf8) ?? String(data: $0, encoding: .windowsCP1252) ?? "") : nil } ?? []; if c.isEmpty { problem = "These subtitles couldn't be loaded. Try another one."; text = nil } else { captions.add(c) }
+        }
+    }
+    @MainActor private func listen(_ e: Engine) { e.onText = { [weak self, weak e] c, i in DispatchQueue.main.async { guard let self, let e, self.engine === e, let x = self.text, self.texts.first(where: { $0.id == x })?.index == i else { return }; self.captions.add(c) } } }
+    @MainActor private func offer(_ m: Media) {
+        audios = m.audios; texts = m.texts; audio = "in/\(m.audioIndex)"; let l = UserDefaults.standard.string(forKey: "textLanguage") ?? ""
+        if let t = texts.first(where: { $0.ok && Track.same($0.lang, l) && !$0.note.lowercased().contains("forced") }) { read(t, remember: false) }
+    }
+    /// Tracks of files that Apple's player reads by itself.
+    @MainActor private func offer(_ item: AVPlayerItem) async {
+        for k in [AVMediaCharacteristic.audible, .legible] { guard let g = try? await item.asset.loadMediaSelectionGroup(for: k), player.currentItem === item else { continue }; groups[k] = g
+            let on = item.currentMediaSelection.selectedMediaOption(in: g), l = g.options.enumerated().map { Track(id: "in/\(k.rawValue)/\($0)", index: $0, channels: 2, lang: $1.extendedLanguageTag ?? "", note: $1.displayName) }
+            if k == .audible { audios = l; audio = g.options.firstIndex { $0 == on }.map { l[$0].id } } else { texts = l; text = g.options.firstIndex { $0 == on }.map { l[$0].id } } }
+    }
+    let net = MainActor.assumeIsolated { Signal() }
+    private(set) var player = AVPlayer(); private var partner: AVPlayer?; private(set) var engine: Engine?, stream: Torrent?; private var meter: Task<Void, Never>?
+    private(set) var observer: Any?, watch: NSKeyValueObservation?, rate: NSKeyValueObservation?, load: Task<Void, Never>?, target: Double?, resume = false, scrubbing = false
+    private(set) var seeking = false
+    /// The window takes the shape of the film, and its own again with nil.
+    var shape: ((CGSize?) -> Void)?
+    @Published var crop = 0.0   // black bars recorded into the film, as a share of its height on each side
+    private func detach() { if let o = observer { player.removeTimeObserver(o) }; if let o = ticker { player.removeTimeObserver(o) }; observer = nil; ticker = nil; rate = nil }
+    private var bag: Any?, far = false   // far: streamed from a server
+    init() {
+        bag = show.objectWillChange.sink { [weak self] _ in self?.objectWillChange.send() }   // page and window learn of each step together
+        attach()
+    }
+    /// Everything that listens to the player. It moves along when another one takes over.
+    private func attach() {
+        observer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] t in guard let self, !self.seeking, !self.scrubbing, !self.swapping, t.isNumeric else { return }; self.time = t.seconds; if self.far, let i = self.player.currentItem { MainActor.assumeIsolated { self.net.buffered(i.loadedTimeRanges.map(\.timeRangeValue)) } } }
+        ticker = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] t in guard let self, self.text != nil, t.isNumeric else { return }; self.captions.show(at: t.seconds); if !self.seeking, !self.swapping { self.engine?.lines(at: t.seconds) } }
+        rate = player.observe(\.timeControlStatus) { [weak self] p, _ in let on = p.timeControlStatus != .paused; DispatchQueue.main.async { guard let self, on ? self.resting == nil : !self.resume else { return }; self.playing = on } }   // on its way to another place the film is still playing, as far as you are concerned
+    }
+    /// Called when the film can't go on: why, and whether it had been playing.
+    var thing = "film"   // or "episode"
+    var gaveUp: ((String, Bool) -> Void)?
+    private var leaving = false   // once you go back, nothing may start or restart the sound
+    func fail(_ s: String) { guard !leaving else { return }; if let g = gaveUp { gaveUp = nil; let was = ready; MainActor.assumeIsolated { leave() }; g(s, was); return }   // no error screen: back to the film's page, which says why
+        load?.cancel(); meter?.cancel(); if !ready { engine?.stop(); engine = nil; stream?.close(); stream = nil }; error = s; controls = true }
+    @MainActor private func stage(_ t: String) { let keep = onStage; close(); visible = true; title = t; leaving = false; if keep || show.on { onStage = true; return }; Task { @MainActor in try? await Task.sleep(for: .milliseconds(30)); withAnimation(Motion.travel) { onStage = true } } }
+    @MainActor func open(_ source: String, title: String, autoplay: Bool = true) {
+        stage(title); loaded = 0.12; let began = Date(); Task { @MainActor [weak self] in try? await Task.sleep(for: .seconds(1)); if let self, !self.ready, self.error == nil, self.stream == nil, self.visible, self.progress.isEmpty, -began.timeIntervalSinceNow < 2 { self.progress = "Opening your \(self.thing)" } }   // words only when it takes a moment
+        meter = Task { @MainActor [weak self] in while !Task.isCancelled { guard let self else { return }; self.net.stall(self.ready && (self.seeking || self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate)); self.gather(0); try? await Task.sleep(for: .milliseconds(self.net.waiting ? 200 : 400)) } }
+        load = Task { @MainActor in do { try await prepare(source, autoplay) } catch is CancellationError {} catch { if !Task.isCancelled { fail(error.localizedDescription) } } }
+    }
+    /// Streams a torrent through memory. Nothing is written to disk.
+    @MainActor func open(torrent hash: String, trackers: [String], file: Int?, title: String, autoplay: Bool = true) {
+        stage(title); let s = Torrent(hash, trackers, file); stream = s; progress = "Connecting"
+        load = Task { @MainActor in
+            do {
+                let began = Date(); var st = s.status
+                while st.state == 0 { try await Task.sleep(for: .milliseconds(100)); st = s.status; tell(st)
+                    if -began.timeIntervalSinceNow > 30 { throw Failure("Nobody is sharing it right now.") } }
+                if st.state == 2 { throw Failure(s.error) }
+                net.stream = s; meter = Task { @MainActor [weak self] in var got = Int64(-1), moved = Date(); while !Task.isCancelled { guard let self else { return }
+                    let x = s.status; if !self.ready { self.tell(x); if Int64(x.received) != got { got = Int64(x.received); moved = Date() } else if -moved.timeIntervalSinceNow > 30 { self.fail("The people sharing it stopped sending."); return } }; self.net.duration = self.duration
+                    self.net.tick(x, busy: self.ready && (self.seeking || self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate)); self.gather(x.size); self.net.look(at: self.net.aim ?? self.time); self.glance(s, x.size); try? await Task.sleep(for: .milliseconds(self.net.aim != nil || self.net.waiting ? 200 : 500)) } }
+                try await prepare(s.url, autoplay)
+            } catch is CancellationError {} catch { if !Task.isCancelled { fail(error.localizedDescription) } }
+        }
+    }
+    /// How close the film is to going on: the next seconds in memory, and what the player already has of them.
+    @MainActor private func gather(_ size: Int64) {
+        guard net.waiting || net.travelling, !net.pinned else { return }; let t = target ?? time; var ahead = 0.0, f = 0.0
+        for v in (partner ?? player).currentItem?.loadedTimeRanges ?? [] { let r = v.timeRangeValue, a = r.start.seconds, b = r.end.seconds; if a <= t + 0.5, b > t { ahead = max(ahead, min(1, (b - t) / 4)) } }
+        if size > 0, let s = stream { let a = net.byte(t, size), b = max(a + 1, net.byte(t + 8, size)), here = Double(s.have([a, b]).first ?? 0); f = here * 0.7 + ahead * 0.3 } else { f = ahead }
+        f = min(0.94, f); if f > net.fill { net.fill = f }
+    }
+    @MainActor private func prepare(_ source: String, _ autoplay: Bool) async throws {
+        try Task.checkCancellation(); far = source.hasPrefix("http") && stream == nil
+        if source.hasPrefix("http"), let u = URL(string: source), ["mp4", "m4v", "mov", "m3u8"].contains(u.pathExtension.lowercased()) {   // Apple's player reads these directly
+            let item = AVPlayerItem(url: u); item.allowedAudioSpatializationFormats = Taste.stereo ? [] : .multichannel; direct = true; Task { @MainActor in await offer(item) }
+            watch = item.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { if i.status == .readyToPlay { self?.ready = true; self?.duration = i.duration.isNumeric ? i.duration.seconds : 0; self?.measure(i, u) }; if i.status == .failed { self?.fail(i.error?.localizedDescription ?? "Playback failed.") } } }
+            player.replaceCurrentItem(with: item); if autoplay { enter(); player.play() }; return
+        }
+        let m = try await Media.open(source); let e = Engine(m, limit: stream == nil ? 160 << 20 : 48 << 20); try Task.checkCancellation(); engine = e; listen(e); offer(m)
+        let url = try await e.start(); try Task.checkCancellation()
+        if stream == nil { loaded = max(loaded, 0.7) }; duration = m.duration; net.marks = m.marks; net.duration = m.duration; reel(m, e, source); fit(CGSize(width: m.width, height: m.height))
+        objects = e.atmosObjects
+        sound = e.atmosObjects > 0 ? "Dolby Atmos" : m.channels > 2 ? "\(m.channels == 8 ? "7.1" : "5.1") Surround" : "Stereo"
+        picture = [m.width > 2600 ? "4K" : m.width > 1500 ? "HD" : "", m.dolbyVision == 5 ? "Dolby Vision" : m.range == "PQ" ? "HDR10" : m.range == "HLG" ? "HLG" : ""].filter { !$0.isEmpty }.joined(separator: "|")
+        let item = AVPlayerItem(url: url); item.allowedAudioSpatializationFormats = Taste.stereo ? [] : .multichannel; item.preferredForwardBufferDuration = 20
+        watch = item.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { if i.status == .readyToPlay { self?.ready = true }; if i.status == .failed { self?.fail(i.error?.localizedDescription ?? "Playback failed.") } } }
+        player.replaceCurrentItem(with: item); if autoplay { enter(); player.play() }
+    }
+    private func measure(_ i: AVPlayerItem, _ u: URL) { MainActor.assumeIsolated { let z = i.presentationSize; guard z.width > 0, z.height > 0, !leaving else { return }; net.aspect = z.width / z.height; net.duration = duration; let length = duration
+            if let s = stream { let size = Double(s.status.size); keep(Reel.apple(URL(string: s.url.replacingOccurrences(of: "/video.", with: "/peek/video."))!, duration: length) { [spare] t in spare.on || s.have1(Int64(size * t / length)) }) } else { keep(Reel.apple(u, duration: length)) }; fit(z); describe(i, z) } }
+    /// The window takes the film's shape once the words are gone, so nothing on screen is stretched.
+    @MainActor private func fit(_ z: CGSize) { let item = title, wait = show.on && !progress.isEmpty && !show.opened; Task { @MainActor in if wait { try? await Task.sleep(for: .milliseconds(360)) }; if visible, !leaving, title == item { shape?(z) } } }
+    /// Formats of a file that Apple's player reads by itself.
+    @MainActor private func describe(_ i: AVPlayerItem, _ z: CGSize) { Task { @MainActor in
+            let hdr = ((try? await i.asset.loadTracks(withMediaCharacteristic: .containsHDRVideo)) ?? []).isEmpty == false; var n = 0
+            if let t = try? await i.asset.loadTracks(withMediaType: .audio).first, let f = try? await t.load(.formatDescriptions).first { n = Int(CMAudioFormatDescriptionGetStreamBasicDescription(f)?.pointee.mChannelsPerFrame ?? 0) }
+            guard player.currentItem === i, !leaving else { return }; picture = [z.width > 2600 ? "4K" : z.width > 1500 ? "HD" : "", hdr ? "HDR" : ""].filter { !$0.isEmpty }.joined(separator: "|"); if n > 0 { sound = n > 6 ? "7.1 Surround" : n > 2 ? "5.1 Surround" : n == 1 ? "Mono" : "Stereo" } } }
+    /// Pictures for the timeline. For torrents they come only from what is in memory, or is fetched while the film has plenty in reserve.
+    @MainActor private func reel(_ m: Media, _ e: Engine, _ source: String) {
+        net.aspect = Double(max(m.width, 1)) / Double(max(m.height, 1)); let far = source.hasPrefix("http")
+        if let s = stream { keep(.mkv(m, head: e.head, instant: false, delay: 0) { s.read($0, $1) }) } else { keep(.mkv(m, head: e.head, instant: !far, delay: far ? 0.09 : 0, read: MKVCues.plain(source))) }
+    }
+    @MainActor private func keep(_ r: Reel?) { net.reel?.stop(); net.reel = r; net.clock = { [weak self] in self?.clock ?? 0 }; net.stalled = { [weak self] in MainActor.assumeIsolated { self?.dry() } }; let full = net.aspect; r?.bars = { [weak self] v in MainActor.assumeIsolated { guard let self, self.net.reel === r, !self.leaving else { return }; self.crop = v; self.net.aspect = full / (1 - 2 * v); self.shape?(CGSize(width: full, height: 1 - 2 * v)) } }; if stream == nil { r?.survey() }; r?.arrived = { [weak self] in MainActor.assumeIsolated { guard let self else { return }; self.net.look(at: self.net.aim ?? self.time) } } }
+    private var turns = 0; private let spare = Switch()
+    private final class Switch { private let l = NSLock(); private var v = false; var on: Bool { get { l.withLock { v } } set { l.withLock { v = newValue } } } }   // the film can spare some bandwidth right now
+    /// Runs with the download meter: saves passing pictures, and fetches the one under a resting pointer if that can't disturb the film.
+    @MainActor private func glance(_ s: Torrent, _ size: Int64) {
+        guard ready, let r = net.reel else { return }; turns += 1
+        let mkv = net.marks.count > 1
+        if turns % 16 == 4, mkv { let marks = net.marks, step = r.step; r.gather { t in s.have1(Int64(marks[Reel.near(marks, (t / step).rounded() * step)].1)) } }
+        guard let t = net.aim, !scrubbing, r.picture(at: t, exact: true) == nil else { spare.on = false; return }; spare.on = calm; if !mkv { r.want(t) }
+    }
+    private var glimpse: Task<Void, Never>?, glimpsing = -1.0
+    /// The film has enough in reserve to share the connection for a moment.
+    @MainActor private var calm: Bool { let now = CMTime(seconds: clock, preferredTimescale: 600), ahead = player.currentItem?.loadedTimeRanges.map(\.timeRangeValue).first { $0.containsTime(now) }.map { $0.end.seconds - now.seconds } ?? 0; return !seeking && !net.waiting && (scrubbing || ahead > (playing ? 8 : 4)) }
+    /// Fetches the picture under the pointer the same way a jump does: exactly its bytes, before anything else, and shown the moment the last one is here. Then its neighbours, because the pointer usually goes there next.
+    @MainActor private func glimpse(_ t: Double, going way: Double) {
+        guard let s = stream, let r = net.reel, net.marks.count > 1 else { return }; let at = r.moment(t); guard at != glimpsing else { return }; glimpse?.cancel(); glimpsing = at
+        glimpse = Task { @MainActor [weak self] in
+            defer { if !Task.isCancelled { s.hint(-1); self?.glimpsing = -1 } }; try? await Task.sleep(for: .milliseconds(50))
+            for (k, place) in [at, at + way * r.step, at + 2 * way * r.step, at - way * r.step].enumerated() where place >= 0 {
+                let from = Date(); while let self, !Task.isCancelled, self.net.aim != nil, r.picture(at: place, exact: true) == nil, -from.timeIntervalSinceNow < (k == 0 ? 8 : 2) {
+                    if self.calm { s.hint(Int64(self.net.marks[Reel.near(self.net.marks, place)].1), Int64(r.size(at: place) + 32 << 10)) } else { s.hint(-1) }
+                    if Self.trace { let m = self.net.marks[Reel.near(self.net.marks, place)].1; print(String(format: "glimpse %d at %.0f: %.0f ms, calm %@, needs %d KB, here %d KB, %@", k, place, -from.timeIntervalSinceNow * 1000, self.calm ? "yes" : "no", r.size(at: place) >> 10, (s.read(m, r.size(at: place))?.count ?? 0) >> 10, self.net.rate)) }
+                    r.want(place); try? await Task.sleep(for: .milliseconds(30)) }
+                guard let self, !Task.isCancelled, self.net.aim != nil, !self.scrubbing else { return } }
+        }
+    }
+    @MainActor func close() {
+        drop(); load?.cancel(); meter?.cancel(); player.pause(); player.replaceCurrentItem(with: nil); watch = nil; engine?.stop(); engine = nil; stream?.close(); stream = nil
+        glimpse?.cancel(); glimpsing = -1; voice?.cancel(); voice = nil; resting?.cancel(); resting = nil; base = nil; player.defaultRate = 1; mixer?.cancel(); mixer = nil; gain = 1; player.volume = 1; turn += 1; net.reset(); visible = false; onStage = false; ready = false; error = nil; time = 0; duration = 0; sound = ""; picture = ""; objects = 0; tray = .none; audios = []; texts = []; found = []; audio = nil; text = nil; looking = false; problem = ""; direct = false; asked = false; swapping = false; groups = [:]; fetch?.cancel(); captions.clear(); captions.shift = 0; progress = ""; detail = ""; loaded = 0; past = nil; left = nil; forget?.cancel(); crop = 0; target = nil; seeking = false; resume = false; player.automaticallyWaitsToMinimizeStalling = true
+    }
+    @MainActor func explain(_ s: String, title: String) { close(); visible = true; self.title = title; error = s; Task { @MainActor in try? await Task.sleep(for: .milliseconds(30)); withAnimation(Motion.travel) { onStage = true } } }
+    /// Travels back up first, then releases the video.
+    @MainActor func leave() { leaving = true; gaveUp = nil; resume = false; shape?(nil); load?.cancel(); resting?.cancel(); resting = nil; hush(0.16); Task { @MainActor in try? await Task.sleep(for: .milliseconds(170)); if leaving { player.pause() } }
+        if show.on { show.reverse(); Task { @MainActor in try? await Task.sleep(for: .milliseconds(700)); guard leaving else { return }; onStage = false; show.end(); close() }; return }
+        withAnimation(Motion.travel) { onStage = false }; Task { @MainActor in try? await Task.sleep(for: .milliseconds(750)); if !onStage { close() } } }
+    /// Shows the controls, then hides them once the mouse rests.
+    func wake() {
+        if !controls { controls = true }; hide?.cancel()
+        hide = Task { @MainActor [weak self] in
+            try? await Task.sleep(for: .seconds(2.5)); guard let self, !Task.isCancelled, self.visible, !self.scrubbing, self.tray == .none, self.net.aim == nil, self.past == nil else { return }   // never hide what is in use
+            self.controls = false; if self.playing { NSCursor.setHiddenUntilMouseMoves(true) }
+        }
+    }
+    private var peek: Task<Void, Never>?
+    /// Pointing shows the lens. Dragging also starts fetching that spot before the button is released.
+    @MainActor func aim(at t: Double, dragging: Bool) {
+        guard ready else { return }; let t = min(max(0, t), max(0, duration - 1)); let way = t >= (net.aim ?? 0) ? 1.0 : -1; net.aim = t; spare.on = calm; if let i = player.currentItem { Self.timed("tap") { net.tap(i, wide: wide) } }; if !controls { controls = true }; net.reel?.want(t); net.look(at: t); if net.reel?.picture(at: t, exact: true) == nil { glimpse(t, going: way) }; guard dragging else { return }
+        if !scrubbing { left = target ?? time }; scrubbing = true; time = t; peek?.cancel(); peek = Task { @MainActor [weak self] in try? await Task.sleep(for: .milliseconds(140)); while let self, !Task.isCancelled, self.net.aim != nil, self.glimpsing >= 0, self.net.reel?.picture(at: t, exact: true) == nil { try? await Task.sleep(for: .milliseconds(30)) }; guard let self, !Task.isCancelled, let s = self.stream else { return }; s.hint(self.net.byte(t, s.status.size)) }
+    }
+    @MainActor func aimEnded() { if !scrubbing { net.aim = nil; glimpse?.cancel(); glimpsing = -1; if !seeking { stream?.hint(-1) }; if !seeking, !net.waiting { net.untap() }; wake() } }
+    @Published private(set) var backs = 0; @Published private(set) var ons = 0   // the arrows turn once for every jump, from the keyboard too
+    func skip(_ s: Double) { if s < 0 { backs += 1 } else { ons += 1 }; seek(to: (target ?? time) + s) }
+    func scrub(_ on: Bool) { scrubbing = on; if !on { glimpse?.cancel(); glimpsing = -1; peek?.cancel(); if let l = left, abs(l - time) > 5 { remember(l) }; left = nil; seek(to: near(time)) } }
+    /// On the timeline one point is several seconds. Within those, this picks the moment that can start soonest.
+    private func near(_ t: Double) -> Double {
+        guard let e = engine, let s = stream, !direct, !e.has(t) else { return t }; return Self.timed("near") { MainActor.assumeIsolated { let size = s.status.size, speed = Double(max(net.speed, 1 << 20)); return e.landing(t) { Double(s.lead(net.byte($0, size))) / speed }.map { $0 + 0.01 } ?? t } }
+    }
+    private var left: Double?, forget: Task<Void, Never>?
+    /// Where you were before clicking elsewhere in the timeline. Offered for a few seconds.
+    @Published var past: Double?; private(set) var pastFace = 0.0
+    private func remember(_ t: Double) {
+        pastFace = t; withAnimation(Motion.small) { past = t }; forget?.cancel()
+        forget = Task { @MainActor [weak self] in try? await Task.sleep(for: .seconds(8)); guard !Task.isCancelled, let self else { return }; withAnimation(Motion.small) { self.past = nil }; self.wake() }
+    }
+    func goBack() { guard let t = past else { return }; forget?.cancel(); withAnimation(Motion.small) { past = nil }; seek(to: t); wake() }
+    private var turn = 0, aimedAt: Double?, base: (AVPlayerItem, CMTimebase)?
+    /// The film's clock, read without waiting. Asking the player itself can take up to half a second while it changes speed or place, and the screen would stand still for as long.
+    var clock: Double { if let i = player.currentItem { if base?.0 !== i { base = i.timebase.map { (i, $0) } }; if let b = base { return CMTimebaseGetTime(b.1).seconds } }; return player.currentTime().seconds }
+    var wide: Bool { picture.contains("HDR") || picture.contains("Dolby Vision") || picture.contains("HLG") }
+    /// The pictures for the light: the very frame on screen now, then any small one from nearby, then the real frame ahead the moment it can be decoded.
+    @MainActor private func travel(to t: Double, _ mine: Int, here: Bool, hop: Bool) {
+        net.hop = hop; if !net.travelling { net.left = nil }; net.ahead = nil
+        Task { @MainActor [weak self] in
+            if here { try? await Task.sleep(for: .milliseconds(320)) }; guard let self, self.turn == mine, self.seeking else { return }   // what is already here needs no journey
+            let lamp = Lamp.shared, reel = self.net.reel; if !self.net.travelling { self.net.left = await self.see() }; guard self.turn == mine, self.seeking else { if self.turn == mine, !self.net.waiting { self.net.untap() }; return }; self.net.travelling = true
+            if let i = reel?.picture(at: t), !(self.wide && self.direct) { lamp.prepare(CIImage(cgImage: i), exact: false) { [weak self] v in if let self, self.turn == mine, self.net.ahead == nil { self.net.ahead = v } } }
+            guard let full = reel?.full else { return }
+            while self.turn == mine, self.seeking || self.net.waiting { let v = await Task.detached(priority: .userInitiated) { full(t).flatMap { lamp.make($0.0, exact: $0.1) } }.value; if let v { if self.turn == mine { self.net.ahead = v }; return }; try? await Task.sleep(for: .milliseconds(40)) } }
+    }
+    /// Takes the frame that is on screen, in the film's own range.
+    private static let trace = ProcessInfo.processInfo.environment["TEST_LAMP"] != nil
+    @MainActor func see() async -> Vista? {
+        guard let item = player.currentItem else { return nil }; let o = net.tap(item, wide: wide)
+        let began = Date(); while -began.timeIntervalSinceNow < 0.12 { if let b = o.copyPixelBuffer(forItemTime: CMTime(seconds: clock, preferredTimescale: 60000), itemTimeForDisplay: nil) { if Self.trace { print(String(format: "live frame after %.0f ms", -began.timeIntervalSinceNow * 1000)) }; return await Task.detached(priority: .userInitiated) { Lamp.shared.make(CIImage(cvPixelBuffer: b), exact: true) }.value }; try? await Task.sleep(for: .milliseconds(8)) }
+        let now = clock; guard let full = net.reel?.full else { return nil }; return await Task.detached(priority: .userInitiated) { full(now).flatMap { Lamp.shared.make($0.0, exact: true) } }.value
+    }
+    /// The film ran dry while playing: its own frame waits in the light.
+    @MainActor private func dry() { guard !seeking else { return }; let mine = turn; net.left = nil; net.ahead = nil; net.hop = false; hush(0); player.rate = 0.4; swell(mine, slow: true, over: 0.8); Task { @MainActor [weak self] in let v = await self?.see(); if let self, self.turn == mine, self.net.waiting { self.net.left = v; self.net.ahead = v } } }
+
+    // MARK: speed and sound that move with the picture
+    private var gain: Float = 1, mixer: Task<Void, Never>?, voice: Task<Void, Never>?, resting: Task<Void, Never>?
+    /// The one hand on the volume. The level lives here and is never read back from the player, which can answer with an old one for a while. It checks until the player agrees.
+    @MainActor private func set(_ g: Float) {
+        gain = g; player.volume = g; guard mixer == nil else { return }
+        mixer = Task { @MainActor [weak self] in var same = 0
+            while same < 10 { try? await Task.sleep(for: .milliseconds(50)); guard let self, !Task.isCancelled else { return }; if abs(self.player.volume - self.gain) > 0.004 { self.player.volume = self.gain; same = 0 } else { same += 1 } }
+            self?.mixer = nil }
+    }
+    /// Only the volume moves, the film's sound itself is never touched.
+    @MainActor private func hush(_ t: Double) { ramp(to: 0, t) }
+    /// The old scene comes to rest: the film slows down until it almost stands still, and its sound winds down with it, like a machine losing power.
+    @MainActor private func sink(_ mine: Int) {
+        let from = gain, r0 = player.rate > 0 ? player.rate : 1; Self.timed("pitch") { player.currentItem?.audioTimePitchAlgorithm = .varispeed }; Hum.shared.sink(player.isMuted ? 0 : 1)
+        voice?.cancel(); voice = Task { @MainActor [weak self] in let began = Date()
+            while true { guard let self, !Task.isCancelled, self.turn == mine else { return }; let s = Float(-began.timeIntervalSinceNow), k = min(1, s / 0.5), e = 1 - pow(1 - k, 1.7)
+                if self.net.running, self.player.rate > 0 { Self.timed("rate") { self.player.rate = max(0.1, r0 + (0.1 - r0) * e) } }; self.set(from * pow(1 - k, 1.2)); if k >= 1 { return }; try? await Task.sleep(for: .milliseconds(45)) } }
+    }
+    /// The new scene wakes up: slow motion while the blur melts, then up to its own speed, and the sound winds up with it. With `slow` off only the sound rises.
+    @MainActor private func swell(_ mine: Int, slow: Bool, over t: Double) {
+        voice?.cancel(); voice = Task { @MainActor [weak self] in
+            let from = self?.clock ?? 0; for _ in 0..<2500 { guard let self, !Task.isCancelled, self.turn == mine else { return }; if self.clock > from + 0.01 || self.player.timeControlStatus == .paused && !self.playing { break }; if self.player.timeControlStatus == .paused { self.player.automaticallyWaitsToMinimizeStalling = true; self.player.play() }; try? await Task.sleep(for: .milliseconds(12)) }
+            guard let start = self else { return }; start.player.defaultRate = 1; Hum.shared.rise(); guard slow else { return start.ramp(to: 1, t) }
+            let began = Date(), low = start.player.rate > 0 ? min(start.player.rate, 0.4) : 0.4, v0 = start.gain; var clear: Date?
+            while true { guard let self, !Task.isCancelled, self.turn == mine else { return }; if self.player.timeControlStatus == .paused {   // it ran dry on the way up and macOS stopped it. It goes on by itself as soon as there is film again
+                    self.player.automaticallyWaitsToMinimizeStalling = true; self.player.defaultRate = 1; self.player.play(); self.net.hold(); try? await Task.sleep(for: .milliseconds(200)); for _ in 0..<3000 { guard !Task.isCancelled, self.turn == mine else { return }; if self.player.timeControlStatus == .playing { break }; try? await Task.sleep(for: .milliseconds(20)) }; clear = nil; continue }
+                if clear == nil, !self.net.lit || -began.timeIntervalSinceNow > 1.1 { clear = Date() }   // the blur is gone, so now you see it speed up
+                let s = Float(-began.timeIntervalSinceNow), k = Float(min(1, -(clear ?? Date()).timeIntervalSinceNow / t)), e = k * k * (3 - 2 * k), rate = low + (1 - low) * e; if self.player.rate > 0, abs(self.player.rate - rate) > 0.02 || k >= 1 { self.player.rate = rate }
+                self.set(max(v0, min(1, 0.32 * min(1, s / 0.9) + 0.68 * e))); if k >= 1 { break }; try? await Task.sleep(for: .milliseconds(40)) }
+            guard let self, !Task.isCancelled, self.turn == mine else { return }; self.set(1); self.voice = nil }
+    }
+    @MainActor private func ramp(to x: Float, _ t: Double) {
+        voice?.cancel(); if x == 1 { player.defaultRate = 1; if player.rate > 0, player.rate < 1 { player.rate = 1 } }; voice = Task { @MainActor [weak self] in guard let from = self?.gain else { return }; let began = Date()
+            while true { guard let self, !Task.isCancelled else { return }; let k = Float(min(1, -began.timeIntervalSinceNow / max(0.01, t))), e = k * k * (3 - 2 * k); self.set(from + (x - from) * e); if k >= 1 { if x == 1 { self.voice = nil }; return }; try? await Task.sleep(for: .milliseconds(10)) } }
+    }
+    /// The first sound of a film rises too.
+    @MainActor private func enter() { set(0); swell(turn, slow: false, over: 1.4) }
+    @MainActor func toggle() { guard !leaving else { return }
+        if seeking { resume.toggle(); playing = resume; if !resume { player.pause() }; return }
+        if let r = resting { r.cancel(); resting = nil; playing = true; return ramp(to: 1, 0.15) }
+        if player.timeControlStatus == .paused { set(0); player.defaultRate = 1; player.play(); ramp(to: 1, 0.28) }
+        else { hush(0.14); playing = false; resting = Task { @MainActor [weak self] in try? await Task.sleep(for: .milliseconds(150)); guard let self, !Task.isCancelled else { return }; self.resting = nil; self.player.pause() } } }
+    private func loaded(_ t: Double) -> Bool { (player.currentItem?.loadedTimeRanges ?? []).contains { let r = $0.timeRangeValue; return r.start.seconds <= t + 0.02 && r.end.seconds >= min(t + 0.5, duration - 0.6) } }
+    /// The film arrives faster than it plays, so there is no reason to wait for a reserve.
+    private var swift: Bool { MainActor.assumeIsolated { guard let s = stream, duration > 0 else { return true }; return Double(net.speed) > Double(s.status.size) / duration * 1.1 } }
+    /// Rapid presses collapse into one jump to the latest position.
+    static func timed<T>(_ n: String, _ f: () -> T) -> T { guard trace else { return f() }; let d = Date(), v = f(), ms = -d.timeIntervalSinceNow * 1000; if ms > 6 { print(String(format: "main thread held %.0f ms by %@", ms, n)) }; return v }
+    func seek(to t: Double) {
+        let t = min(max(0, t), max(0, duration - 1)); if let o = target, abs(o - t) > 3 { MainActor.assumeIsolated { net.fill = 0 } }; time = t; let far = seeking && abs((aimedAt ?? t) - t) > 3; target = t; guard !seeking || far else { return }   // small steps collapse, a new place replaces the old one at once
+        let now = clock, here = Self.timed("loaded") { loaded(t) }, hop = abs(t - now) <= 20, busy = seeking; aimedAt = t; turn += 1; let mine = turn
+        if !direct, !here { if let s = stream { MainActor.assumeIsolated { Self.timed("jump") { s.jump(net.byte(t, s.status.size)) } } }; engine?.jump(to: t) }   // what is loaded stays loaded, and nothing on its way is thrown out
+        seeking = true; if player.timeControlStatus != .paused { resume = true }
+        MainActor.assumeIsolated { resting?.cancel(); resting = nil; drop(); if !busy { net.running = true }; let other = !direct && !here ? engine?.fork(near: now) : nil, drift = resume && net.running && (other != nil || !hop), gap = busy && gain < 0.05 || !resume ? 0 : here ? 0.03 : 0.07
+            travel(to: t, mine, here: here && hop, hop: hop); if drift { sink(mine) } else if !busy || net.running { hush(gap) }; if let other { send(other, to: t, mine, hop: hop) }
+            // Fetching has already begun. Meanwhile the old scene comes to rest on a frame, instead of being cut off. From there the parallax carries the movement on
+            Task { @MainActor [weak self] in let from = Date(); if gap > 0, !drift { try? await Task.sleep(for: .seconds(gap)) }
+                while drift, let self, mine == self.turn, self.visible, !self.leaving, self.net.running, -from.timeIntervalSinceNow < 0.52 { try? await Task.sleep(for: .milliseconds(15)) }
+                guard let self, mine == self.turn, self.visible, !self.leaving, self.seeking else { return }; self.net.running = false
+                if self.partner != nil { self.engine?.release(); return self.player.pause() }; self.go(to: t, mine, hop: hop) } }
+    }
+    /// The way there with the same player, for what is already loaded, and for files it reads by itself.
+    @MainActor private func go(to t: Double, _ mine: Int, hop: Bool) {
+        player.automaticallyWaitsToMinimizeStalling = false   // show the new frame as soon as it exists
+        player.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in DispatchQueue.main.async { MainActor.assumeIsolated { self?.landed(t, mine, hop: hop) } } }
+    }
+    /// The way there with a second player. A player needs a whole second to leave a place, however fast the film arrives. So another one gets the new scene ready out of sight, while this one still comes to rest.
+    @MainActor private func send(_ u: URL, to t: Double, _ mine: Int, hop: Bool) {
+        let i = AVPlayerItem(url: u), q = AVPlayer(), eye = net.eye(player.currentItem?.presentationSize ?? .zero, wide), from = Date(); i.allowedAudioSpatializationFormats = Taste.stereo ? [] : .multichannel; i.preferredForwardBufferDuration = 20; i.audioTimePitchAlgorithm = .varispeed; i.add(eye)
+        q.isMuted = player.isMuted; q.volume = 0; q.automaticallyWaitsToMinimizeStalling = false; q.replaceCurrentItem(with: i); partner = q
+        Task { @MainActor [weak self] in
+            while i.status == .unknown, self?.turn == mine, -from.timeIntervalSinceNow < 6 { try? await Task.sleep(for: .milliseconds(6)) }
+            guard let self, self.turn == mine, self.partner === q else { return }
+            guard i.status == .readyToPlay else { self.drop(); self.engine?.settle(); if !self.net.running { self.go(to: t, mine, hop: hop) }; return }
+            if Self.trace { print(String(format: "partner ready after %.0f ms", -from.timeIntervalSinceNow * 1000)) }
+            i.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) { [weak self] _ in DispatchQueue.main.async { MainActor.assumeIsolated { self?.meet(q, i, eye, t, mine, hop: hop, from) } } }
+        }
+    }
+    /// The new scene is ready. Behind the light, the second player becomes the player.
+    @MainActor private func meet(_ q: AVPlayer, _ i: AVPlayerItem, _ eye: AVPlayerItemVideoOutput, _ t: Double, _ mine: Int, hop: Bool, _ from: Date) {
+        Task { @MainActor [weak self] in
+            if Self.trace { print(String(format: "partner there after %.0f ms", -from.timeIntervalSinceNow * 1000)) }
+            while let self, self.turn == mine, self.partner === q, !self.net.lit && -from.timeIntervalSinceNow < 0.5 || !hop && self.net.running { try? await Task.sleep(for: .milliseconds(5)) }
+            guard let self, self.turn == mine, self.partner === q, self.visible, !self.leaving else { return }
+            let old = self.player; self.net.running = false; old.pause(); self.detach(); self.partner = nil; self.player = q; self.base = nil; self.attach(); self.set(self.gain); self.net.adopt(i, eye); self.engine?.settle()
+            self.watch = i.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { if i.status == .failed { self?.fail(i.error?.localizedDescription ?? "Playback failed.") } } }
+            self.objectWillChange.send(); DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { old.replaceCurrentItem(with: nil) }; self.landed(t, mine, hop: hop)
+        }
+    }
+    @MainActor private func drop() { partner?.replaceCurrentItem(with: nil); partner = nil }
+    @MainActor private func landed(_ t: Double, _ mine: Int, hop: Bool) {
+        guard visible, !leaving, mine == turn else { return }; seeking = false; engine?.settle(); if let n = target, n != t { return seek(to: n) }
+        let seen = net.travelling; target = nil; stream?.hint(-1); let ready = loaded(t + 3) || stream != nil && swift && loaded(t), go = resume; if go, !ready { net.hold() }; if seen, net.ahead?.exact != true { Task { @MainActor [weak self] in let v = await self?.see(); if let self, let v, self.turn == mine, self.net.ahead?.exact != true { self.net.ahead = v } } }; net.travelling = false
+        if ready { DispatchQueue.main.asyncAfter(deadline: .now() + 2) { if self.turn == mine { self.player.automaticallyWaitsToMinimizeStalling = true; if self.playing, self.resting == nil, !self.seeking, self.player.timeControlStatus == .paused { self.player.play() } } } } else { player.automaticallyWaitsToMinimizeStalling = true }
+        guard go else { Hum.shared.rise(); return ramp(to: 1, 0.05) }; resume = false; let slow = !hop; player.defaultRate = slow ? 0.35 : 1
+        ready ? player.playImmediately(atRate: slow ? 0.35 : 1) : player.play(); swell(mine, slow: slow, over: slow ? 1 : seen ? 0.35 : 0.16)
+    }
+}
+
+struct VideoSurface: NSViewRepresentable {
+    let player: AVPlayer; let crop, aspect: Double; let hdr: Bool
+    final class Surface: NSView { let video = AVPlayerLayer(), clip = CALayer(); var crop = 0.0, aspect = 16.0 / 9
+        override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; clip.masksToBounds = true; video.videoGravity = .resizeAspectFill; clip.addSublayer(video); layer?.addSublayer(clip) }
+        required init?(coder: NSCoder) { fatalError() }
+        override func layout() { super.layout(); CATransaction.begin(); CATransaction.setDisableActions(true); let full = window?.styleMask.contains(.fullScreen) == true, line = full ? 0 : 1 / (window?.backingScaleFactor ?? 2)
+            clip.frame = bounds.insetBy(dx: line, dy: line); let a = clip.bounds   // one pixel is left to the line macOS draws around windows; video moving under it glints
+            guard a.width > 0, a.height > 0, aspect > 0 else { return CATransaction.commit() }
+            let hug = !full && abs(a.width / a.height / aspect - 1) < 0.005, w = hug ? max(a.width, a.height * aspect) : min(a.width, a.height * aspect), tall = w / aspect / (1 - 2 * crop)   // in a window of the film's shape, the picture reaches every edge
+            video.frame = CGRect(x: a.midX - w / 2, y: a.midY - tall / 2, width: w, height: tall); CATransaction.commit() } }
+    func makeNSView(context: Context) -> Surface { let v = Surface(); v.video.player = player; return v }
+    func updateNSView(_ v: Surface, context: Context) { let r: CALayer.DynamicRange = hdr ? .high : .standard; if v.video.player !== player { v.video.player = player }; if v.video.preferredDynamicRange != r { v.video.preferredDynamicRange = r }; if v.crop != crop || v.aspect != aspect { v.crop = crop; v.aspect = aspect; v.needsLayout = true } }
+}
+
+/// The controls come up one after another and leave together, never as one slab.
+struct Rise: ViewModifier { let on: Bool, order: Int, far: CGFloat; func body(content: Content) -> some View { content.offset(y: on ? 0 : far).animation(Motion.rise(on, order), value: on) } }
+
+struct PlayerView: View {
+    @ObservedObject var model: PlayerModel; let back: () -> Void; @AppStorage("range", store: Taste.store) private var range = "hdr"
+    var body: some View {
+        ZStack {
+            Color.black
+            VideoSurface(player: model.player, crop: model.crop, aspect: model.net.aspect, hdr: range != "standard").onTapGesture(count: 2) { NSApp.keyWindow?.toggleFullScreen(nil) }
+            Dawn(net: model.net, crop: model.crop, hdr: range != "standard" && model.wide)
+            if !model.ready, model.error == nil, !model.show.on { VStack(spacing: 14) { ProgressView().controlSize(.large); Text(model.progress).font(.callout).monospacedDigit().foregroundStyle(.secondary) } }
+            if let e = model.error { VStack(spacing: 14) { Text("Can't play this video").font(.system(size: 28, weight: .semibold)); Text(e).font(.system(size: 15)).foregroundStyle(.white.opacity(0.6)).multilineTextAlignment(.center).frame(maxWidth: 520); Button("Go Back", action: back).controlSize(.large).padding(.top, 6) } }
+            GeometryReader { g in CaptionView(c: model.captions, height: g.size.height).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom).padding(.bottom, g.size.height * 0.06).offset(y: shown ? -104 : 0).animation(shown ? Motion.rise : Motion.sink, value: shown) }.allowsHitTesting(false)
+            LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .top, endPoint: .bottom).frame(height: 120).frame(maxHeight: .infinity, alignment: .top).offset(y: shown ? 0 : -130).animation(shown ? Motion.rise : Motion.sink, value: shown).allowsHitTesting(false)
+            LinearGradient(colors: [.clear, .black.opacity(0.42), .black.opacity(0.78)], startPoint: .top, endPoint: .bottom).frame(height: 260).frame(maxHeight: .infinity, alignment: .bottom).offset(y: shown ? 0 : 280).animation(shown ? Motion.rise : Motion.sink, value: shown).allowsHitTesting(false)
+            VStack(alignment: .leading, spacing: 12) {   // no bar: the title and controls stand on the picture itself, and only small pieces are glass
+                Spacer()
+                HStack(alignment: .bottom, spacing: 20) {   // left: what is playing, and how. Right: what you can change
+                    Text(model.title).font(.system(size: 30, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6).frame(height: 40).shadow(color: .black.opacity(0.4), radius: 10).modifier(Rise(on: up, order: 0, far: 134)); Spacer(minLength: 20)
+                    if model.ready { HStack(spacing: 14) {
+                        Button { model.show(.audio) } label: { Group { if Formats.proud(model.picture.split(separator: "|").map(String.init) + [model.sound]).isEmpty { Image(systemName: "waveform").font(.system(size: 20, weight: .semibold)) } else { Formats(labels: model.picture.split(separator: "|").map(String.init) + [model.sound], height: 20) } }.opacity(model.show.on ? 0 : model.tray == .none || model.tray == .audio ? 1 : 0.45).frame(minWidth: 34).frame(height: 34).contentShape(Rectangle()) }.buttonStyle(Press()).help(model.bright ? "Sound and picture" : "Sound").accessibilityLabel(model.bright ? "Sound and picture" : "Sound").padding(.trailing, 4)   // what you get is also where you change it
+                        if model.stream != nil { choice("arrow.down.circle", "Download", .net) }; choice("captions.bubble", "Subtitles", .text)
+                    }.shadow(color: .black.opacity(0.4), radius: 8).overlay(alignment: .leading) { let on = model.past != nil   // the way back always has the same place, whatever the title
+                        Button { model.goBack() } label: { HStack(spacing: 7) { Image(systemName: "arrow.uturn.backward").font(.system(size: 12, weight: .bold)); Text(clock(model.pastFace)).font(.system(size: 14, weight: .semibold)).monospacedDigit() }.padding(.horizontal, 16).frame(height: 34).contentShape(Capsule()) }
+                            .buttonStyle(Press()).glassEffect(.regular.interactive(), in: Capsule()).fixedSize().scaleEffect(on ? 1 : 0.001, anchor: UnitPoint(x: 0.5, y: 1.4)).alignmentGuide(.leading) { $0.width + 18 }.allowsHitTesting(on).help("Back to where you were").accessibilityHidden(!on) }.modifier(Rise(on: up, order: 1, far: 134)) }
+                }
+                HStack(spacing: 18) {
+                    icon("gobackward.10", "Back 10 seconds") { model.skip(-10) }.symbolEffect(.rotate.counterClockwise.byLayer, options: .speed(2.2), value: model.backs)
+                    icon(model.playing ? "pause.fill" : "play.fill", "Play or pause", 28) { model.toggle() }.contentTransition(.symbolEffect(.replace.offUp.byLayer, options: .speed(1.8))).animation(Motion.small, value: model.playing)
+                    icon("goforward.10", "Forward 10 seconds") { model.skip(10) }.symbolEffect(.rotate.clockwise.byLayer, options: .speed(2.2), value: model.ons)
+                    Text(clock(model.time)).font(.system(size: 14, weight: .medium)).monospacedDigit().contentTransition(.numericText(value: model.time)).animation(model.seeking && !model.scrubbing ? Motion.small : nil, value: model.time)
+                    Timeline(model: model, net: model.net)
+                    Text("-" + clock(model.duration - model.time)).font(.system(size: 14, weight: .medium)).monospacedDigit().foregroundStyle(.secondary)
+                }.frame(height: 34).modifier(Rise(on: up, order: 1, far: 134)).zIndex(1)
+            }.padding(.horizontal, 32).padding(.bottom, 26)
+            if model.tray != .none { Color.clear.contentShape(Rectangle()).onTapGesture { model.show(.none) } }   // click anywhere else to close
+            GeometryReader { g in let rows = model.trayFace == .audio ? model.audios.count : model.texts.count + model.found.count + 2, tall = min(g.size.height - 220, 480, model.trayFace == .audio ? 66 + CGFloat(max(rows, model.roomy ? 0 : 1)) * 61 + (model.roomy ? 48 : 0) + (model.bright ? 58 : 0) : 74 + CGFloat(rows) * 58)
+                Popout(open: model.tray != .none, anchor: UnitPoint(x: model.trayFace == .net ? 0.82 : model.trayFace == .audio ? (model.stream == nil ? 0.66 : 0.53) : 0.953, y: 1)) { if model.trayFace == .net { NetPanel(net: model.net) } else { TrackList(model: model, c: model.captions, kind: model.trayFace) } }.frame(width: 360, height: model.trayFace == .net ? 218 : tall).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(.trailing, 32).padding(.bottom, 126) }
+            Button(action: back) { Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold)).shadow(color: .black.opacity(0.35), radius: 4).frame(width: 40, height: 40).contentShape(Circle()) }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: Circle()).help("Back (Esc)")
+                .padding(.leading, 92).padding(.top, 8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).offset(y: shown ? 0 : -80).animation(Motion.rise(shown, 1), value: shown)
+                .onChange(of: shown) { _, on in lights(on) }.onDisappear { lights(true) }
+        }
+        .foregroundStyle(.white).ignoresSafeArea().onContinuousHover { if case .active = $0 { model.wake() } }.onAppear { model.wake() }
+    }
+    func lights(_ on: Bool) { for k in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] { NSApp.windows.first { $0.styleMask.contains(.resizable) }?.standardWindowButton(k)?.isHidden = !on } }
+    var up: Bool { shown && model.error == nil }
+    var shown: Bool { model.controls || !model.playing || model.tray != .none }
+    /// Plain icons, the same kind as play and skip. The open one stays bright while the others step back.
+    func choice(_ i: String, _ help: String, _ t: PlayerModel.Tray) -> some View { Button { model.show(t) } label: { Image(systemName: i).font(.system(size: 20, weight: .semibold)).opacity(model.tray == .none || model.tray == t ? 1 : 0.45).frame(width: 34, height: 34).contentShape(Rectangle()) }.buttonStyle(Press()).help(help).accessibilityLabel(help) }
+    func icon(_ n: String, _ help: String, _ s: CGFloat = 20, _ f: @escaping () -> Void) -> some View { Button { f(); model.wake() } label: { Image(systemName: n).font(.system(size: s, weight: .semibold)).frame(width: 34, height: 34).contentShape(Rectangle()) }.buttonStyle(Press(deep: 0.84)).help(help) }
+}
+
+/// Swift side of the torrent engine.
+final class Torrent {
+    private var handle: UnsafeMutableRawPointer?
+    init(_ hash: String, _ trackers: [String], _ file: Int?) {
+        let mb = UserDefaults.standard.integer(forKey: "memory"), capacity = Int64(mb == 0 ? 256 : min(max(mb, 64), 1024)) << 20
+        let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/AtmosCinema"); try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        handle = stream_open(hash, trackers.joined(separator: "\n"), Int32(file ?? -1), capacity, dir.appendingPathComponent("network.dat").path)
+    }
+    var status: StreamStatus { handle.map { stream_status($0) } ?? StreamStatus() }
+    var name: String { var s = status; return withUnsafeBytes(of: &s.name) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) } }
+    var error: String { var s = status; return withUnsafeBytes(of: &s.error) { String(decoding: $0.prefix { $0 != 0 }, as: UTF8.self) } }
+    var url: String { "http://127.0.0.1:\(handle.map { stream_port($0) } ?? 0)/video.\((name as NSString).pathExtension.lowercased())" }
+    func have(_ b: [Int64]) -> [Float] { guard let h = handle else { return [] }; var o = [Float](repeating: 0, count: b.count - 1); stream_have(h, b, Int32(o.count), &o); return o }
+    func next(_ b: [Int64]) -> [Float] { guard let h = handle else { return [] }; var o = [Float](repeating: 0, count: b.count - 1); stream_next(h, b, Int32(o.count), &o); return o }
+    func jump(_ p: Int64) { if let handle { stream_jump(handle, p) } }
+    func lead(_ p: Int64) -> Int64 { handle.map { stream_lead($0, p) } ?? 0 }
+    func hint(_ p: Int64, _ n: Int64 = 0) { if let h = handle { stream_hint(h, p, n) } }
+    private let gate = NSLock()   // pictures are read from another thread
+    func read(_ at: Int, _ n: Int) -> Data? { gate.withLock { guard let h = handle else { return nil }; var d = Data(count: n); let k = d.withUnsafeMutableBytes { stream_read(h, Int64(at), Int64(n), $0.bindMemory(to: CChar.self).baseAddress!) }; return k > 0 ? d.prefix(Int(k)) : nil } }
+    func have1(_ at: Int64) -> Bool { gate.withLock { guard let h = handle else { return false }; var o: Float = 0; stream_have(h, [at, at + 1], 1, &o); return o > 0.99 } }
+    private static let closing = DispatchGroup()
+    func close() { gate.lock(); let old = handle; handle = nil; gate.unlock(); guard let h = old else { return }; DispatchQueue.global(qos: .userInitiated).async(group: Self.closing) { stream_close(h) } }
+    /// Ends the app without waiting for slow peers to say goodbye.
+    static func quit() -> Never { fflush(stdout); _ = closing.wait(timeout: .now() + 0.4); _exit(0) }
+    deinit { close() }
+}
+
+/// What you chose in Settings about picture and sound.
+enum Taste {
+    static let store = ProcessInfo.processInfo.environment["SNAPSHOTS"] == nil ? UserDefaults.standard : UserDefaults(suiteName: "local.atmoscinema.test")!   // tests never touch your settings
+    static var hdr: Bool { store.string(forKey: "range") != "standard" }
+    static var stereo: Bool { store.string(forKey: "space") == "stereo" }
+}
+
+/// Dolby's symbol, drawn so it stays sharp at any size.
+struct DoubleD: Shape {
+    func path(in r: CGRect) -> Path {
+        let h = r.height, a = h * 0.15; var p = Path()
+        p.move(to: CGPoint(x: r.minX, y: r.minY)); p.addLine(to: CGPoint(x: r.minX + a, y: r.minY)); p.addArc(center: CGPoint(x: r.minX + a, y: r.midY), radius: h / 2, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: false); p.addLine(to: CGPoint(x: r.minX, y: r.maxY)); p.closeSubpath()
+        let x = r.minX + h * 1.444; p.move(to: CGPoint(x: x, y: r.minY)); p.addLine(to: CGPoint(x: x - a, y: r.minY)); p.addArc(center: CGPoint(x: x - a, y: r.midY), radius: h / 2, startAngle: .degrees(-90), endAngle: .degrees(90), clockwise: true); p.addLine(to: CGPoint(x: x, y: r.maxY)); p.closeSubpath()
+        return p
+    }
+}
+
+/// One line of formats, all in the same letters at the same height. Shows only what you will really see and hear.
+struct Formats: View {
+    let labels: [String]; var height: CGFloat = 24
+    /// Only names worth showing off. Stereo, surround and HD are plain facts, told inside the panels.
+    static let badges: Set = ["4K", "HDR", "HDR10", "HDR10+", "HLG", "Dolby Vision", "Atmos", "Dolby Atmos"]
+    static func proud(_ l: [String]) -> [String] { l.filter { badges.contains($0) && (Taste.hdr || !["HDR", "HDR10", "HDR10+", "HLG", "Dolby Vision"].contains($0)) && (!Taste.stereo || !$0.contains("Atmos")) } }
+    @AppStorage("range", store: Taste.store) private var range = "hdr"; @AppStorage("space", store: Taste.store) private var space = "full"
+    var body: some View {
+        let light = ["HDR", "HDR10", "HDR10+", "HLG", "Dolby Vision"], full = ["Atmos", "Dolby Atmos"], size = height * 0.78
+        let all = labels.filter { Self.badges.contains($0) && (range != "standard" || !light.contains($0)) && (space != "stereo" || !full.contains($0)) }
+        let dolby = all.filter { full.contains($0) || $0 == "Dolby Vision" }, plain = all.filter { !dolby.contains($0) }
+        HStack(spacing: size * 0.85) {
+            ForEach(plain, id: \.self) { Text($0) }
+            if !dolby.isEmpty { HStack(spacing: size * 0.42) { DoubleD().frame(width: size * 0.705 * 1.444, height: size * 0.705); ForEach(dolby, id: \.self) { Text($0 == "Dolby Vision" ? "Vision" : "Atmos") } }.accessibilityElement(children: .ignore).accessibilityLabel(dolby.map { $0.hasPrefix("Dolby") ? $0 : "Dolby " + $0 }.joined(separator: ", ")) }
+        }.font(.system(size: size, weight: .semibold)).lineLimit(1).fixedSize().frame(height: height)
+    }
+}

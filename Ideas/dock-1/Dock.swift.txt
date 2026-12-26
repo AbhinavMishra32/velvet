@@ -1,0 +1,30 @@
+/// Drops of glass at the top. They split, stretch and flow together as you move, and a lens slides to where you are on the wall.
+struct Dock: View {
+    @ObservedObject var b: Browser; @ObservedObject var f: Finder; @ObservedObject var player: PlayerModel; @FocusState private var typing: Bool; @Namespace private var glass; @Namespace private var lens
+    static let kinds = [("Popular Films", "Films"), ("Popular Series", "Series"), ("Top Rated Films", "Top Films"), ("Top Rated Series", "Top Series")]
+    var body: some View {
+        let film = player.visible && player.onStage, back = b.open != nil || b.searching || b.zoom < 0.4, wall = b.open == nil && !b.searching
+        GeometryReader { g in
+            ZStack(alignment: .top) {
+                LinearGradient(colors: [.black.opacity(0.5), .black.opacity(0.35), .clear], startPoint: .top, endPoint: .bottom).frame(height: 130).allowsHitTesting(false)   // Apple's own remedy for bright pictures: dim what lies under the glass
+                Popout(open: f.panel == .sources, anchor: UnitPoint(x: 0.5, y: 0)) { AddOns(f: f) }.frame(width: 400, height: min(440, 124 + CGFloat(max(1, f.sources.count)) * 53 + (f.note.isEmpty ? 0 : 40))).padding(.top, 66)
+                Popout(open: f.panel == .settings, anchor: UnitPoint(x: 0.5, y: 0)) { Settings(b: b) }.frame(width: 440, height: min(Settings.high, g.size.height - 90)).padding(.top, 66)
+                GlassEffectContainer(spacing: 16) {
+                    HStack(spacing: 10) {
+                        if back { drop("chevron.left", "Back (Esc)") { b.back() }.glassEffectID("back", in: glass) }
+                        HStack(spacing: 0) { Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .semibold)).frame(width: 44, height: 44)
+                            TextField("Search", text: $b.query, prompt: Text("Films and series").foregroundStyle(.white.opacity(0.7))).textFieldStyle(.plain).font(.system(size: 15, weight: .medium)).frame(width: 260).focused($typing).disabled(!b.searching).allowsHitTesting(b.searching)
+                                .onChange(of: b.query) { b.queryChanged() }.onChange(of: b.searching) { _, on in Task { @MainActor in try? await Task.sleep(for: .milliseconds(60)); typing = on } }
+                        }.frame(width: b.searching && b.open == nil ? 320 : 44, height: 44, alignment: .leading).clipShape(Capsule()).contentShape(Capsule()).onTapGesture { if !b.searching || b.open != nil { b.toggleSearch() } }.glassEffect(.regular.interactive(), in: Capsule()).glassEffectID("search", in: glass).help("Search (Command K)")
+                        if wall { HStack(spacing: 0) { ForEach(Self.kinds, id: \.0) { id, name in let on = !b.rows.isEmpty && b.rows[b.mode == "shelf" ? b.page : b.kind(b.row)].id == id
+                            Button { b.visit(id) } label: { Text(name).font(.system(size: 14, weight: .semibold)).padding(.horizontal, 16).frame(height: 36).background { if on { Capsule().fill(.white.opacity(0.24)).matchedGeometryEffect(id: "lens", in: lens) } }.contentShape(Capsule()) }.buttonStyle(.plain) } }.padding(4).shadow(color: .black.opacity(0.35), radius: 4).glassEffect(.regular, in: Capsule()).glassEffectID("kinds", in: glass) }
+                        drop("puzzlepiece.extension", "Add-ons") { f.show(f.panel == .sources ? .none : .sources) }.glassEffectID("addons", in: glass)
+                        drop("gearshape", "Settings") { f.show(f.panel == .settings ? .none : .settings) }.glassEffectID("settings", in: glass)
+                    }
+                }.padding(.top, 8)
+            }.frame(maxWidth: .infinity, alignment: .top).offset(y: film || !b.arrived ? -560 : 0)
+        }.foregroundStyle(.white).animation(Motion.travel, value: film).animation(Motion.travel, value: back).allowsHitTesting(!film)
+    }
+    func drop(_ icon: String, _ help: String, _ go: @escaping () -> Void) -> some View { Button(action: go) { Image(systemName: icon).font(.system(size: 15, weight: .semibold)).shadow(color: .black.opacity(0.35), radius: 4).frame(width: 44, height: 44).contentShape(Circle()) }.buttonStyle(Press()).glassEffect(.regular.interactive(), in: Circle()).help(help) }
+}
+

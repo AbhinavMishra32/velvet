@@ -1,0 +1,239 @@
+import AppKit
+import Cinematic
+import CoreImage
+import MetalKit
+import SwiftUI
+
+/// A picture prepared for the light: its pixels in full range, and how near everything in it is. For a running film the depth is renewed with its frames.
+final class Vista {
+    let picture, order: MTLTexture, exact: Bool, mean: Float, high: SIMD2<Float>, tint: SIMD4<Float>; var depth: MTLTexture?, scale: Depth.Scale?
+    init(picture: MTLTexture, depth: MTLTexture?, scale: Depth.Scale?, order: MTLTexture, exact: Bool, mean: Float, high: SIMD2<Float>, tint: SIMD4<Float>) { self.picture = picture; self.depth = depth; self.scale = scale; self.order = order; self.exact = exact; self.mean = mean; self.high = high; self.tint = tint }
+    func early() -> Vista { Vista(picture: picture, depth: depth, scale: scale, order: order, exact: false, mean: mean, high: high, tint: tint) }
+}
+
+/// Everything the light needs to know for one frame. Each value has one job, see `Sky`.
+struct Beam { var size = SIMD2<Float>(1, 1); var time: Float = 0, dusk: Float = 0; var frame = SIMD4<Float>(0, 0, 1, 1), tint = SIMD4<Float>(1, 1, 1, 0)
+    var here: Float = 0, light: Float = 0, near: Float = 0, far: Float = 0, dawn: Float = 0, deep: Float = 0, breath: Float = 0, crop: Float = 0, had: Float = 0, calm: Float = 0, aspect: Float = 1.78, veil: Float = 1, room: Float = 0, mean: Float = 0.2, high0: Float = 0.6, high1: Float = 0.9, whole: Float = 0, slideA: Float = 0, slideB: Float = 0, own: Float = 0, move: Float = 0, way: Float = 1, pass: Float = 0, glow: Float = 0, focus: Float = -0.1, lensA: Float = 0, lensB: Float = 0 }
+
+/// Draws the light on the graphics chip, in the film's own dynamic range. The shader is compiled once in the background when the app starts, because there is no Xcode here to do it earlier.
+final class Lamp {
+    static let shared = Lamp(), space = CGColorSpace(name: CGColorSpace.extendedDisplayP3)!, raw = CGColorSpace(name: CGColorSpace.extendedLinearSRGB)!   // pictures are kept in the values the eye sees, so blurring them never lifts the blacks
+    let device = MTLCreateSystemDefaultDevice()!, queue: MTLCommandQueue; private(set) var scene: MTLRenderPipelineState?; private var real: MTLRenderPipelineState?, seen: MTLRenderPipelineState?, field: MTLRenderPipelineState?, plane: MTLRenderPipelineState?, thick: MTLRenderPipelineState?, glass: [AnyObject] = [], calm: [ObjectIdentifier?] = [nil, nil], sheets: [String: MTLTexture] = [:]
+    private let work = DispatchQueue(label: "vista", qos: .userInitiated), ready = DispatchGroup(), ci: CIContext; private(set) var none: MTLTexture
+    private init() {
+        queue = device.makeCommandQueue()!; ci = CIContext(mtlCommandQueue: queue, options: [.cacheIntermediates: false, .highQualityDownsample: true]); let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba8Unorm, width: 1, height: 1, mipmapped: false); none = device.makeTexture(descriptor: d)!; none.replace(region: MTLRegionMake2D(0, 0, 1, 1), mipmapLevel: 0, withBytes: [UInt8](repeating: 0, count: 4), bytesPerRow: 4)
+        ready.enter(); work.async { [self] in defer { ready.leave() }
+            guard let l = try? device.makeLibrary(source: Self.code, options: nil) else { return }
+            func pipe(_ f: String, _ x: MTLPixelFormat = .rgba16Float, blend: Bool = false) -> MTLRenderPipelineState? { let d = MTLRenderPipelineDescriptor(); d.vertexFunction = l.makeFunction(name: "sheet"); d.fragmentFunction = l.makeFunction(name: f); d.colorAttachments[0].pixelFormat = x; if blend, let c = d.colorAttachments[0] { c.isBlendingEnabled = true; c.sourceRGBBlendFactor = .sourceAlpha; c.destinationRGBBlendFactor = .oneMinusSourceAlpha; c.sourceAlphaBlendFactor = .one; c.destinationAlphaBlendFactor = .zero }; return try? device.makeRenderPipelineState(descriptor: d) }
+            let a = pipe("scene"), x = pipe("real"), y = pipe("seen"), z = pipe("field", blend: true), w = pipe("plane", .r16Float), u = pipe("thick"); var g: [AnyObject] = []
+            if #available(macOS 27.0, *) { g = (0..<2).map { _ in CNImageRenderingSession(configuration: CNImageRenderingSessionConfiguration(quality: .preview)) } }
+            DispatchQueue.main.async { self.scene = a; self.real = x; self.seen = y; self.field = z; self.plane = w; self.thick = u }
+            // Apple's lens gets itself ready on its first picture, so that happens here and not during the first jump
+            if #available(macOS 27.0, *), let t = sheet(1280, 720), let o = sheet(1280, 720), let d = sheet(64, 64, .r16Float), let c = queue.makeCommandBuffer() { for s in g { _ = (s as! CNImageRenderingSession).encodeRender(to: c, sourceRGBA: t, sourceDisparity: d, destinationRGBA: o, fNumber: 1, focusDisparity: 1) }; c.commit(); c.waitUntilCompleted() }
+            DispatchQueue.main.async { self.glass = g }
+        }
+    }
+    var armed: Bool { glass.count == 2 || ProcessInfo.processInfo.operatingSystemVersion.majorVersion < 27 }
+    private static let trace = ProcessInfo.processInfo.environment["TEST_LAMP"] != nil
+    static var error: String? { do { _ = try shared.device.makeLibrary(source: code, options: nil); return nil } catch { return "\(error)" } }
+
+    func prepare(_ i: CIImage, exact: Bool, _ done: @escaping (Vista) -> Void) { work.async { [self] in if let v = make(i, exact: exact) { DispatchQueue.main.async { done(v) } } } }
+    private func sheet(_ w: Int, _ h: Int, _ f: MTLPixelFormat = .rgba16Float) -> MTLTexture? { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: f, width: w, height: max(2, h), mipmapped: true); d.usage = [.renderTarget, .shaderRead, .shaderWrite]; d.storageMode = .private; return device.makeTexture(descriptor: d) }
+    func make(_ i: CIImage, exact: Bool) -> Vista? {
+        let t0 = Date(); var said = ""; func mark(_ n: String) { if Self.trace { said += String(format: " %@ %.0f", n, -t0.timeIntervalSinceNow * 1000) } }; defer { if Self.trace { print("prepare, ms:" + said) } }; ready.wait(); mark("ready"); let e = i.extent, W = min(1920, Int(e.width)), H = Int((CGFloat(W) * e.height / e.width).rounded()); guard W > 1, H > 1, let c = queue.makeCommandBuffer(), let pic = sheet(W, H) else { return nil }
+        func at(_ w: Int, _ h: Int) -> CIImage { i.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)).transformed(by: CGAffineTransform(scaleX: CGFloat(w) / e.width, y: CGFloat(h) / e.height), highQualityDownsample: true) }
+        let to = CIRenderDestination(mtlTexture: pic, commandBuffer: c); to.isFlipped = true; to.colorSpace = Self.space; to.isClamped = false; guard (try? ci.startTask(toRender: at(W, H), to: to)) != nil else { return nil }; mark("picture")
+        let w = 192, h = 108; var small = [Float](repeating: 0, count: w * h * 4); small.withUnsafeMutableBytes { ci.render(at(w, h), toBitmap: $0.baseAddress!, rowBytes: w * 16, bounds: CGRect(x: 0, y: 0, width: w, height: h), format: .RGBAf, colorSpace: Self.raw) }
+        mark("measure"); var scale: Depth.Scale?; let depth = Depth.shared.map(i, ci, device, queue, &scale)
+        mark("depth"); func levels(_ t: MTLTexture) { if let m = c.makeBlitCommandEncoder() { m.generateMipmaps(for: t); m.endEncoding() } }
+        levels(pic)
+        c.commit()
+        let (field, mean, high, tint) = order(small, w, h); c.waitUntilCompleted(); mark("done"); guard let field else { return nil }
+        return Vista(picture: pic, depth: depth, scale: scale, order: field, exact: exact, mean: mean, high: high, tint: tint)
+    }
+    /// A picture for the lens within a few thousandths of a second. How near everything in it is follows as soon as it is known.
+    func quick(_ i: CIImage) -> Vista? {
+        guard scene != nil, let c = queue.makeCommandBuffer() else { return nil }; let e = i.extent, W = min(1920, Int(e.width)), H = Int((CGFloat(W) * e.height / max(1, e.width)).rounded()); guard W > 1, H > 1, let pic = sheet(W, H) else { return nil }
+        let to = CIRenderDestination(mtlTexture: pic, commandBuffer: c); to.isFlipped = true; to.colorSpace = Self.space; to.isClamped = false; guard (try? ci.startTask(toRender: i.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)).transformed(by: CGAffineTransform(scaleX: CGFloat(W) / e.width, y: CGFloat(H) / e.height)), to: to)) != nil else { return nil }
+        if let m = c.makeBlitCommandEncoder() { m.generateMipmaps(for: pic); m.endEncoding() }; c.commit(); let v = Vista(picture: pic, depth: nil, scale: nil, order: none, exact: true, mean: 0.2, high: SIMD2(0.6, 0.9), tint: SIMD4(1, 1, 1, 0))
+        DispatchQueue.global(qos: .userInteractive).async { [self] in var s: Depth.Scale?; let d = Depth.shared.map(i, ci, device, queue, &s); DispatchQueue.main.async { if v.depth == nil { v.depth = d; v.scale = s } } }; return v
+    }
+    /// How near everything is in a frame of the running film.
+    func depth(_ b: CVPixelBuffer, _ s: inout Depth.Scale?) -> MTLTexture? { Depth.shared.map(CIImage(cvPixelBuffer: b), ci, device, queue, &s) }
+    /// The running film as a texture, prepared for the lens like every other picture. Two are kept: the place being left and the one arrived at.
+    static let wide = 2560; private var film: [MTLTexture?] = [nil, nil], frame = [0, 0], held: [(MTLTexture, MTLTexture, Int, Float)?] = [nil, nil]
+    func film(_ b: CVPixelBuffer, _ k: Int, in c: MTLCommandBuffer) -> MTLTexture? { film(CIImage(cvPixelBuffer: b), k, in: c) }
+    func film(_ i: CIImage, _ k: Int, in c: MTLCommandBuffer) -> MTLTexture? {
+        let e = i.extent, W = min(Self.wide,  Int(e.width)), H = Int((CGFloat(W) * e.height / e.width).rounded()); if film[k]?.width != W || film[k]?.height != H { film[k] = sheet(W, H) }; guard let t = film[k] else { return nil }
+        let to = CIRenderDestination(mtlTexture: t, commandBuffer: c); to.isFlipped = true; to.colorSpace = Self.space; to.isClamped = false; guard (try? ci.startTask(toRender: W == Int(e.width) ? i : i.transformed(by: CGAffineTransform(scaleX: CGFloat(W) / e.width, y: CGFloat(H) / e.height)), to: to)) != nil else { return nil }
+        if let m = c.makeBlitCommandEncoder() { m.generateMipmaps(for: t); m.endEncoding() }; frame[k] += 1; return t
+    }
+    func last(_ k: Int) -> MTLTexture? { film[k] }
+    func rest() { film = [nil, nil]; sheets = [:]; held = [nil, nil] }
+    /// Apple's own lens, the one behind Cinematic mode on the iPhone, so nothing gets an outline and what stands in front stays whole. There is one plane of focus, as in a camera. In the scene you leave (k 0) it glides from the distance towards you and past you, and everything behind it gets softer the farther behind it lies. Arriving (k 1) it goes back the same way. `p` is how far it has come.
+    /// What is in focus keeps the film's own full sharpness.
+    private func lens(_ t: MTLTexture, _ depth: MTLTexture, _ k: Int, _ p: Float, in c: MTLCommandBuffer) -> MTLTexture? {
+        guard #available(macOS 27.0, *), p > -0.099, p < 6.0, depth.width > 1, glass.count == 2, let real, let seen, let plane else { return nil }; let W = min(1600, t.width), H = max(2, W * t.height / t.width)
+        func keep(_ n: String, _ w: Int, _ h: Int, _ f: MTLPixelFormat = .rgba16Float) -> MTLTexture? { if let s = sheets[n + "\(k)"], s.width == w, s.height == h { return s }; let s = sheet(w, h, f); sheets[n + "\(k)"] = s; return s }
+        guard let a = keep("a", W, H), let b = keep("b", W, H), let d = keep("d", depth.width, depth.height, .r16Float), let o = keep("o", min(1920, t.width), min(1920, t.width) * t.height / t.width) else { return nil }; if let h = held[k], h.0 === t, h.1 === depth, h.2 == frame[k], abs(h.3 - p) < 0.0005 { return o }; held[k] = (t, depth, frame[k], p); var v = SIMD2(p, Float(k))
+        func pass(_ p: MTLRenderPipelineState, _ to: MTLTexture, _ from: [MTLTexture]) { let r = MTLRenderPassDescriptor(); r.colorAttachments[0].texture = to; r.colorAttachments[0].loadAction = .dontCare; r.colorAttachments[0].storeAction = .store; guard let e = c.makeRenderCommandEncoder(descriptor: r) else { return }; e.setRenderPipelineState(p); e.setFragmentBytes(&v, length: 8, index: 0); for (i, x) in from.enumerated() { e.setFragmentTexture(x, index: i) }; e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding() }
+        pass(real, a, [t]); pass(plane, d, [depth]); guard (glass[k] as! CNImageRenderingSession).encodeRender(to: c, sourceRGBA: a, sourceDisparity: d, destinationRGBA: b, fNumber: 1.0, focusDisparity: 1) else { held[k] = nil; return nil }
+        pass(seen, o, [b, t, d]); if let m = c.makeBlitCommandEncoder() { m.generateMipmaps(for: o); m.endEncoding() }; return o
+    }
+    /// Which parts catch the light when. Every brightness becomes the share of the picture that is darker, so the light passes evenly through a night scene as well as over snow. Then it is spread out, because light doesn't stop at an outline.
+    /// Also measures the scene, so the sheen can suit it: how bright it is, where its highlights begin, and what colour they have.
+    private func order(_ p: [Float], _ w: Int, _ h: Int) -> (MTLTexture?, Float, SIMD2<Float>, SIMD4<Float>) {
+        var lum = [Float](repeating: 0, count: w * h); for k in 0..<(w * h) { lum[k] = max(0, 0.2126 * p[k * 4] + 0.7152 * p[k * 4 + 1] + 0.0722 * p[k * 4 + 2]) }; let mean = lum.reduce(0, +) / Float(w * h), sorted = lum.sorted(), top = sorted[w * h * 90 / 100], peak = max(sorted[w * h * 995 / 1000], top + 0.05)
+        var glow = SIMD3<Float>(repeating: 0.0001); for k in 0..<(w * h) where lum[k] >= top { glow += SIMD3(max(0, p[k * 4]), max(0, p[k * 4 + 1]), max(0, p[k * 4 + 2])) }; glow /= max(0.0001, 0.2126 * glow.x + 0.7152 * glow.y + 0.0722 * glow.z); let tint = (SIMD3<Float>(repeating: 1) + glow.clamped(lowerBound: SIMD3(repeating: 0.4), upperBound: SIMD3(repeating: 1.8))) / 2
+        let g = lum.map { UInt8(min(255, pow($0, 1 / 2.2) * 200)) }; var n = [Float](repeating: 0, count: 256); for v in g { n[Int(v)] += 1 }; var s: Float = 0, r = n; for k in 0..<256 { r[k] = (s + n[k] / 2) / Float(w * h); s += n[k] }
+        let raw = g.map { 0.7 * r[Int($0)] + 0.3 * Float($0) / 255 }
+        func soft(_ f: [Float], _ k: Int) -> [Float] { var a = f; for _ in 0..<3 { var b = a
+            for y in 0..<h { var t: Float = 0; for x in -k...k { t += a[y * w + min(max(x, 0), w - 1)] }; for x in 0..<w { b[y * w + x] = t / Float(2 * k + 1); t += a[y * w + min(x + k + 1, w - 1)] - a[y * w + max(x - k, 0)] } }
+            for x in 0..<w { var t: Float = 0; for y in -k...k { t += b[min(max(y, 0), h - 1) * w + x] }; for y in 0..<h { a[y * w + x] = t / Float(2 * k + 1); t += b[min(y + k + 1, h - 1) * w + x] - b[max(y - k, 0) * w + x] } } }; return a }
+        let near = soft(raw, 2), far = soft(raw, 11); var mix = (0..<(w * h)).map { 0.42 * near[$0] + 0.58 * far[$0] }; let lo = mix.min()!, hi = mix.max()!; mix = mix.map { ($0 - lo) / max(0.05, hi - lo) }
+        let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r16Float, width: w, height: h, mipmapped: false); d.usage = .shaderRead; let t = device.makeTexture(descriptor: d); t?.replace(region: MTLRegionMake2D(0, 0, w, h), mipmapLevel: 0, withBytes: mix.map { Float16($0) }, bytesPerRow: w * 2)
+        func seen(_ v: Float) -> Float { v <= 0.0031308 ? v * 12.92 : 1.055 * pow(v, 1 / 2.4) - 0.055 }; return (t, mean, SIMD2(seen(top), seen(peak)), SIMD4(tint, 0))
+    }
+
+    func draw(_ target: MTLTexture, _ b: Beam, from a: Vista?, to v: Vista?, live: [MTLTexture?] = [nil, nil], in c: MTLCommandBuffer) {
+        guard let scene else { return }; var b = b; let own = [live[0] ?? a?.picture, live[1] ?? v?.picture]; var held = own
+        if b.had > 0.5, b.here < 0.995, let t = own[0], let d = a?.depth, let o = lens(t, d, 0, b.focus, in: c) { held[0] = o; b.lensA = 1 }
+        if b.here > 0.001, let t = own[1], let d = v?.depth, let o = lens(t, d, 1, b.focus, in: c) { held[1] = o; b.lensB = 1 }
+        // The light and the space it moves through are soft everywhere, so they are worked out on a small sheet. That leaves the graphics chip time for every frame
+        var soft: [MTLTexture?] = [nil, nil]; for (k, d) in [b.had > 0.5 && b.here < 0.995 ? a?.depth ?? none : nil, b.here > 0.001 ? v?.depth ?? none : nil].enumerated() { guard let d, let field else { calm[k] = nil; continue }; let h = max(2, Int(512 / b.aspect)); var o = sheets["f\(k)"]; if o?.width != 512 || o?.height != h { o = sheet(512, h); sheets["f\(k)"] = o; calm[k] = nil }; guard let o else { continue }; soft[k] = o
+            let me = (k == 0 ? a : v).map { ObjectIdentifier($0) }, same = calm[k] != nil && calm[k] == me; calm[k] = me   // a new reading of the distances glides in over a few frames, so the light on them never flickers. The first one starts on a clean sheet: what is left over in memory may not be a number, and that would never blend away again
+            let r = MTLRenderPassDescriptor(); r.colorAttachments[0].texture = o; r.colorAttachments[0].loadAction = same ? .load : .clear; r.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0); r.colorAttachments[0].storeAction = .store; guard let e = c.makeRenderCommandEncoder(descriptor: r) else { continue }; var w = SIMD2(Float(k), same ? Float(0.16) : 1); e.setRenderPipelineState(field); e.setFragmentBytes(&b, length: MemoryLayout<Beam>.stride, index: 0); e.setFragmentBytes(&w, length: 8, index: 1); e.setFragmentTexture(d, index: 0); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding() }
+        // Beyond what Apple's lens can do, the same defocus goes on here. It is soft, so a small sheet is enough
+        var deep: [MTLTexture?] = [nil, nil]; for k in 0..<2 where k == 0 ? b.had > 0.5 && b.here < 0.995 && b.focus > 0.0 : b.here > 0.001 && b.focus > 0.0 { guard let t = held[k], let m = soft[k], let thick else { continue }; let h = max(2, 960 * t.height / t.width); var o = sheets["t\(k)"]; if o?.width != 960 || o?.height != h { o = sheet(960, h); sheets["t\(k)"] = o }; guard let o else { continue }; deep[k] = o
+            let r = MTLRenderPassDescriptor(); r.colorAttachments[0].texture = o; r.colorAttachments[0].loadAction = .dontCare; r.colorAttachments[0].storeAction = .store; guard let e = c.makeRenderCommandEncoder(descriptor: r) else { continue }; var w = Float(k); e.setRenderPipelineState(thick); e.setFragmentBytes(&b, length: MemoryLayout<Beam>.stride, index: 0); e.setFragmentBytes(&w, length: 4, index: 1); e.setFragmentTexture(t, index: 0); e.setFragmentTexture(m, index: 1); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding() }
+        let r = MTLRenderPassDescriptor(); r.colorAttachments[0].texture = target; r.colorAttachments[0].loadAction = .clear; r.colorAttachments[0].clearColor = MTLClearColor(red: 0, green: 0, blue: 0, alpha: 0); r.colorAttachments[0].storeAction = .store
+        guard let e = c.makeRenderCommandEncoder(descriptor: r) else { return }; if let v = b.here > 0.5 ? v ?? a : a ?? v { b.mean = v.mean; b.high0 = v.high.x; b.high1 = v.high.y; b.tint = v.tint }; if let a, let v { let k = b.here * b.here * (3 - 2 * b.here); b.mean = a.mean + (v.mean - a.mean) * k; b.high0 = a.high.x + (v.high.x - a.high.x) * k; b.high1 = a.high.y + (v.high.y - a.high.y) * k; b.tint = a.tint + (v.tint - a.tint) * k }; e.setRenderPipelineState(scene); e.setFragmentBytes(&b, length: MemoryLayout<Beam>.stride, index: 0)
+        var c = b; e.setFragmentBytes(&c, length: MemoryLayout<Beam>.stride, index: 0)
+        let all: [MTLTexture?] = [held[0], held[1], a?.order, v?.order, a?.depth, v?.depth, own[0], own[1], soft[0], soft[1], deep[0], deep[1]]; for (k, t) in all.enumerated() { e.setFragmentTexture(t ?? self.none, index: k) }
+        e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding()
+    }
+
+    static let code = ProcessInfo.processInfo.environment["TEST_SHADER"].flatMap { try? String(contentsOfFile: $0, encoding: .utf8) } ?? written
+    private static let written = """
+    #include <metal_stdlib>
+    using namespace metal;
+    struct Beam { float2 size; float time, dusk; float4 frame, tint; float here, light, near, far, dawn, deep, breath, crop, had, calm, aspect, veil, room, mean, high0, high1, whole, slideA, slideB, own, move, way, pass, glow, focus, lensA, lensB; };
+    struct V { float4 at [[position]]; float2 uv; };
+    constexpr sampler smooth(filter::linear, mip_filter::linear, address::clamp_to_edge);
+    vertex V sheet(uint i [[vertex_id]]) { float2 p = float2((i << 1) & 2, i & 2); V o; o.at = float4(p * float2(2, -2) + float2(-1, 1), 0, 1); o.uv = p; return o; }
+
+    float hash(float2 p) { return fract(52.9829189 * fract(dot(p, float2(0.06711056, 0.00583715)))); }
+    float bright(float3 c) { return dot(c, float3(0.2126, 0.7152, 0.0722)); }
+    float4 lens(texture2d<float> t, float2 uv, float r, float aspect, float turn, int n) {
+        if (r < 0.0004) return t.sample(smooth, uv, level(0)); float lod = max(0.0, log2(r * float(t.get_width()) * (n > 10 ? 0.64 : 0.8))); float4 s = 0;
+        for (int i = 0; i < n; ++i) { float a = float(i) * 2.39996323 + turn, d = sqrt((float(i) + 0.5) / float(n)) * r; s += t.sample(smooth, uv + float2(cos(a), sin(a) * aspect) * d, level(lod)); } return s / float(n); }
+    // The space the light moves through. Nothing in the light may be sharper than the picture it falls on, so r is how far out of focus that is just now
+    float space(texture2d<float> depth, float2 uv, float r, float aspect, float turn) { float s = 0, k = 0, lod = max(0.0, log2(r * 518.0 * 0.45)); for (int i = 0; i < 44; ++i) { float a = float(i) * 2.39996323 + turn, d = sqrt((float(i) + 0.5) / 44.0), w = 1.0 - 0.75 * d * d; s += depth.sample(smooth, uv + float2(cos(a), sin(a) * aspect) * d * r * 1.35, level(lod)).r * w; k += w; } return s / k; }
+    // What shines: only what has light in it, and near white only as far as the screen has room above it
+    float shines(float y, float room) { return smoothstep(0.03, 0.32, y) * mix(1.0 - 0.65 * smoothstep(0.55, 0.95, y), 1.0, saturate(room)); }
+
+    // Two soft maps of the distance. The first carries the sheen. The second decides where the new scene arrives first and is so wide that nothing of any outline is left in it: a change of scene must never look like something cut out
+    fragment float4 field(V v [[stage_in]], constant Beam& b [[buffer(0)]], constant float2& k [[buffer(1)]], texture2d<float> depth [[texture(0)]]) { if (depth.get_width() < 2) return float4(v.uv.y, v.uv.y, 0, k.y); float s = 0, t = 0;
+        for (int i = 0; i < 64; ++i) { float a = float(i) * 2.39996323, d = sqrt((float(i) + 0.5) / 64.0), w = exp(-2.5 * d * d); s += depth.sample(smooth, v.uv + float2(cos(a), sin(a) * b.aspect) * d * 0.30, level(5.0)).r * w; t += w; }
+        return float4(space(depth, v.uv, 0.040, b.aspect, 0.7), saturate((s / t - 0.5) * 1.3 + 0.5), 0, k.y); }
+    // A wave through the depth. `out` comes from the farthest thing towards you, `in` runs from what is nearest into the distance. 1 where it has passed
+    float out(float z, float p, float w) { return 1.0 - smoothstep(-w, w, z - mix(-w, 1.0 + w, p)); }
+    float in(float z, float p, float w) { return smoothstep(-w, w, z - mix(1.0 + w, -w, p)); }
+    // The optics of a camera: only one distance is in focus, and what lies behind it is blurred by how far behind it is. No band and no mask, so the place where the blur begins can be seen travelling and still has no edge. ring gives the size of that blur, as a part of the picture's width. most is as much of it as Apple's lens can do; it runs out gently and the rest goes on without a seam
+    float toe(float x) { return x <= -0.1 ? 0.0 : x >= 0.1 ? x : (x + 0.1) * (x + 0.1) * 2.5; }
+    // A narrow plane of sharpness passes through the scene. Open the
+    // aperture gradually, so the original film is untouched at rest.
+    float defocus(float z, float f) {
+        float aperture = smoothstep(-0.10, 0.42, f);
+        float behind = toe(f - z);
+        float inFront = toe(z - f) * aperture * 0.72;
+        float separation = 1.0 + 0.80 * (1.0 - smoothstep(0.95, 2.4, f));
+        return (behind + inFront) * separation;
+    }
+    float ring(float z, float f) { return 0.0047 * defocus(z, f); }
+    float most(float r) { float q = r / 0.0085; return r / pow(1.0 + q * q * q, 1.0 / 3.0); }
+    // Apple's lens works with real light, the rest with what the eye sees. These two go there and back
+    float3 toReal(float3 c) { float3 a = abs(c); return sign(c) * select(pow((a + 0.055) / 1.055, 2.4), a / 12.92, a <= 0.04045); }
+    float3 toSeen(float3 c) { float3 a = abs(c); return sign(c) * select(1.055 * pow(a, 1.0 / 2.4) - 0.055, a * 12.92, a <= 0.0031308); }
+    float lit(float y, float mean) { return max(y, 0.0) / (max(y, 0.0) + max(mean, 0.02)); }
+    // How much light there is around a place, against the whole picture: 0.5 is its average, so dark films wake just as clearly as bright ones. Taken so wide that no outline is left in it
+    float light(texture2d<float> t, float2 uv, float aspect) { float y = 0, w = 0; for (int i = 0; i < 16; ++i) { float a = float(i) * 2.39996323, d = sqrt((float(i) + 0.5) / 16.0), k = exp(-2.0 * d * d); y += bright(t.sample(smooth, uv + float2(cos(a), sin(a) * aspect) * d * 0.085, level(5.0)).rgb) * k; w += k; }
+        return lit(y / w, bright(t.sample(smooth, float2(0.5), level(12.0)).rgb)); }
+    // The sheen: one soft lamp that travels through the scene, from behind the camera past you and on into the distance. Every place in the picture gets its position in space from the soft distances.
+    // x: how much of the lamp a surface catches, by how near the lamp is and whether the surface faces it. y: the light in the air on the way to that surface. It ends where something stands in front of the lamp, and that is what shows where the lamp is, without any line around things
+    float3 spot(texture2d<float> soft, float2 uv, float aspect) { float d = 0.7 + 2.6 * (1.0 - soft.sample(smooth, uv, level(1.5)).r); return float3((uv - 0.5) * float2(1.0, -1.0 / aspect) * 1.25, 1.0) * d; }
+    float2 lamp(texture2d<float> soft, float2 uv, float p, float aspect) {
+        float3 at = spot(soft, uv, aspect); float2 e = float2(0.022, 0.022 * aspect);
+        float3 across = spot(soft, uv + float2(e.x, 0), aspect) - spot(soft, uv - float2(e.x, 0), aspect), up = spot(soft, uv - float2(0, e.y), aspect) - spot(soft, uv + float2(0, e.y), aspect);
+        float3 face = normalize(mix(float3(0, 0, -1), normalize(cross(up, across)), 0.55)); if (face.z > 0.0) face = -face;   // turned towards the camera, and gentle: the distances are only relative
+        float q = p * p * (3.0 - 2.0 * p); float3 L = float3(mix(-0.62, 0.55, q) * (0.6 + 0.9 * p), 0.34 + 0.22 * sin(3.14159 * p), mix(0.45, 4.4, p * (0.80 + 0.20 * p)));
+        float3 to = L - at; float far = length(to), wide = 0.42 + 0.30 * max(0.0, L.z), fall = 1.0 / (1.0 + far * far / (wide * wide)); fall = saturate(fall * 1.7 - 0.10);   // it lights a wider space the farther away it is, so it stays as large in the picture as it ought to be
+        float faces = (dot(face, to / max(far, 0.001)) + 0.75) / 1.75; faces = smoothstep(0.0, 0.85, faces);
+        float way = length(at); float3 v = at / way; float s = dot(L, v), h = max(length(L - s * v), 0.16 + 0.16 * max(0.0, L.z)), air = max(0.0, atan((way - s) / h) + atan(s / h)) / 3.14159;   // the light along the whole line of sight, added up exactly
+        float ends = smoothstep(0.0, 0.18, p) * (1.0 - smoothstep(0.76, 1.0, p));
+        float halo = length(L - s * v) / wide; return float2(fall * faces, air * exp(-1.6 * halo * halo)) * ends; }
+    // The distances as Apple's lens gets them
+    fragment float4 plane(V v [[stage_in]], constant float2& f [[buffer(0)]], texture2d<float> depth [[texture(0)]]) {
+        float z = depth.sample(smooth, v.uv, level(0)).r; for (int i = 0; i < 6; ++i) { float a = float(i) * 1.0471976; z += depth.sample(smooth, v.uv + float2(cos(a), sin(a) * 1.9) * 0.0035, level(1)).r; }
+        return float4(1.0 - most(ring(z / 7.0, f.x)) / 0.0085, 0, 0, 1); }
+    // The same defocus where Apple's lens ends. Light is added up as light and in full round discs, the way it falls through an open lens, and what is bright weighs more, so lamps swell instead of smearing
+    fragment float4 thick(V v [[stage_in]], constant Beam& b [[buffer(0)]], constant float& k [[buffer(1)]], texture2d<float> film [[texture(0)]], texture2d<float> soft [[texture(1)]]) {
+        float all = ring(soft.sample(smooth, v.uv, level(0)).r, b.focus), done = (k < 0.5 ? b.lensA : b.lensB) > 0.5 ? most(all) : 0.0, r = sqrt(max(0.0, all * all - done * done));
+        if (r < 0.0004) return float4(0); float lod = max(0.0, log2(r * float(film.get_width()) * 0.40)); float3 s = 0; float n = 0;
+        for (int i = 0; i < 72; ++i) { float a = float(i) * 2.39996323, d = sqrt((float(i) + 0.5) / 72.0) * r; float3 c = film.sample(smooth, v.uv + float2(cos(a), sin(a) * b.aspect) * d, level(lod)).rgb; float w = 1.0 + (0.65 + 1.9 * smoothstep(0.006, 0.026, r)) * smoothstep(0.55, 0.95, bright(c));   // the deeper the blur, the more a lamp opens into a disc of light
+             s += toReal(c) * w; n += w; }
+        return float4(toSeen(s / n), smoothstep(0.0004, 0.0040, r)); }
+    fragment float4 real(V v [[stage_in]], texture2d<float> t [[texture(0)]]) { return float4(toReal(t.sample(smooth, v.uv, level(max(0.0, log2(float(t.get_width()) / 1600.0)))).rgb), 1); }
+    fragment float4 seen(V v [[stage_in]], constant float2& f [[buffer(0)]], texture2d<float> soft [[texture(0)]], texture2d<float> own [[texture(1)]], texture2d<float> depth [[texture(2)]]) {
+        float off = 1.0 - depth.sample(smooth, v.uv, level(0)).r; return float4(mix(own.sample(smooth, v.uv, level(0)).rgb, toSeen(soft.sample(smooth, v.uv, level(0)).rgb), smoothstep(0.0, 0.08, off)), 1); }
+    fragment float4 scene(V v [[stage_in]], constant Beam& b [[buffer(0)]], texture2d<float> filmA [[texture(0)]], texture2d<float> filmB [[texture(1)]], texture2d<float> orderA [[texture(2)]], texture2d<float> orderB [[texture(3)]], texture2d<float> depthA [[texture(4)]], texture2d<float> depthB [[texture(5)]], texture2d<float> ownA [[texture(6)]], texture2d<float> ownB [[texture(7)]], texture2d<float> softA [[texture(8)]], texture2d<float> softB [[texture(9)]], texture2d<float> thickA [[texture(10)]], texture2d<float> thickB [[texture(11)]]) {
+        float2 q = (v.uv * b.size - b.frame.xy) / b.frame.zw; if (any(q < 0.0) || any(q > 1.0)) return float4(0);
+        float2 uv = float2(q.x, mix(b.crop, 1.0 - b.crop, q.y)); float n = hash(v.at.xy), turn = n * 6.2831853, cover = 0.0; float3 col = 0;
+        float suit = mix(1.3, 0.65, smoothstep(0.02, 0.45, b.mean)); float2 hi = float2(b.high0, b.high1);   // Dark scenes need more sheen to show it, bright ones less
+        // Both scenes arrive here as the lens sees them. The change between them has no shape of its own: while both are there, everything is so far out of focus that neither can be told from the other
+        float2 fa = softA.sample(smooth, uv, level(0)).rg, fb = softB.sample(smooth, uv, level(0)).rg; float za = fa.x, zb = fb.x, had = step(0.5, b.had);
+        // The new scene comes in through the depth: it is there first where the old one is farthest away and reaches what is nearest last, like the blur before it. The distance is taken so soft that no outline is left in it, and light leans on it: what glows in the new scene is there a little earlier
+        float turned = b.here;
+        if (turned > 0.0005 && turned < 0.9995) {
+            float place = had > 0.5 ? mix(mix(fa.y, fa.x, 0.45), mix(fb.y, fb.x, 0.45), 0.22) : mix(fb.y, fb.x, 0.45);
+            turned = out(saturate(place * 0.80 + 0.20 * (1.0 - smoothstep(0.12, 0.80, light(filmB, uv, b.aspect)))), b.here, 0.34);
+        }
+        if (had > 0.5 && turned < 0.995) {
+            float gone = defocus(za, b.focus);
+            float4 t = thickA.sample(smooth, uv, level(0));
+            col = mix(filmA.sample(smooth, uv, level(0)).rgb, t.rgb, t.a);
+            cover = max(smoothstep(0.0, 0.02, gone), min(1.0, b.glow * 3.0));
+        }
+        if (turned > 0.001) {
+            float4 t = thickB.sample(smooth, uv, level(0));
+            float3 c = mix(filmB.sample(smooth, uv, level(0)).rgb, t.rgb, t.a);
+            if (cover > 0.001) {
+                // Use the lens's already diffuse light. A bounded bias preserves
+                // the endpoints and avoids sampling two full blur kernels per pixel.
+                float meanB = bright(filmB.sample(smooth, float2(0.5), level(12.0)).rgb);
+                float lead = 1.45 * (lit(bright(c), meanB) - 0.5) + 0.16 * (fb.y - 0.5);
+                float g = turned + lead * turned * (1.0 - turned);
+                col = mix(mix(col, c, g), toSeen(mix(toReal(col), toReal(c), g)), 0.12);
+            } else { col = c; }
+            cover = max(cover, turned);
+        }
+        // Only what has light in it shines, in the scene's own colour. On an HDR picture, real highlights glint above white as it passes
+        // It catches on what is brighter than its surroundings, hair, cloth, wet leaves, the way real light glides over things, and the rest gives back a little of it, so the picture as a whole stays as bright as the film
+        float y = bright(col);
+        // Only what has light in it shines, in the scene's own colour, and the rest gives back a little of it, so the picture as a whole stays as bright as the film
+        float2 l = mix(lamp(softA, uv, b.pass, b.aspect), lamp(softB, uv, b.pass, b.aspect), turned) * b.glow; float s = l.x, gain = 0.29 * suit;
+        col *= 1.0 + (s * gain * shines(y, b.room) - 0.10 * gain * b.glow) * b.tint.rgb;
+        // Contrast follows the lamp too. It is taken from the picture's own brightness and never from what stands beside it, because that would draw outlines
+        col *= pow(clamp((y + 0.04) / (b.mean + 0.04), 0.3, 3.0), 0.12 * s);
+        col *= pow(1.0 + smoothstep(b.high0 * 0.6, b.high1, y) * s * 2.4 * b.room, 0.4545);   // highlights go above white where the screen can
+        col = toSeen(toReal(col) + l.y * 0.028 * min(1.0, 0.25 + 2.0 * b.mean) * b.tint.rgb);   // the lit air
+        // A breath of the waiting blur: a touch more light and contrast as it opens
+        col *= 1.0 + b.breath * (0.035 + 0.05 * (lit(y, b.mean) - 0.5)); col *= pow(1.0 + smoothstep(b.high0 * 0.6, b.high1, y) * max(0.0, b.breath) * 0.35 * b.room, 0.4545);
+        cover *= 1.0 - smoothstep(0.0, 1.0, b.dawn);
+        cover *= b.veil;
+        // With the film's own frame at hand, the two are mixed here and the result is never see-through: macOS would mix them slightly too dark
+        if (b.whole > 0.5 && cover < 0.999) { float3 film = (b.whole > 1.5 ? ownB : ownA).sample(smooth, uv, level(0)).rgb; col = mix(film, col, cover); cover = 1.0; }
+        return float4((col + (n - 0.5) / 700.0 * step(0.002, bright(col))) * cover, cover);
+    }
+    """
+}

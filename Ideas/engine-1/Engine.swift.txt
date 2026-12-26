@@ -1,0 +1,148 @@
+import Foundation
+import Network
+
+func box(_ d: Data, _ name: String) -> Data? {
+    guard let r = d.range(of: Data(name.utf8)), r.lowerBound >= 4 else { return nil }
+    let n = d[(r.lowerBound - 4)..<r.lowerBound].reduce(0) { $0 << 8 | Int($1) }
+    guard n >= 8, r.lowerBound - 4 + n <= d.endIndex else { return nil }
+    return Data(d[r.upperBound..<(r.lowerBound - 4 + n)])
+}
+
+/// Repackages a file into short pieces for Apple's player, only when they are asked for.
+/// Nothing is re-encoded. Pieces are held in a capped memory buffer.
+final class Engine {
+    static let trace = ProcessInfo.processInfo.environment["TRACE"] != nil
+    let media: Media; private(set) var atmosObjects = 0
+    private let q = DispatchQueue(label: "engine"), batch = 4, limit: Int
+    private var cache: [Int: Data] = [:], order: [Int] = [], waiting: [Int: [(Data?) -> Void]] = [:], running: [Int: Process] = [:]
+    private var initSegment = Data(), listener: NWListener?, master = "", playlist = "", closed = false
+    /// Subtitles inside the film are read along with the video, never downloaded separately.
+    var onText: (([Cue], Int) -> Void)?; private var textIndex: Int?, read = Set<Int>(), side: [Process] = []
+    private let tmp = FileManager.default.temporaryDirectory.appendingPathComponent("atmoscinema-" + UUID().uuidString)
+    init(_ m: Media, limit: Int = 160 << 20) { media = m; self.limit = limit }
+    var head: Data { q.sync { initSegment } }
+    var bufferedBytes: Int { q.sync { cache.values.reduce(0) { $0 + $1.count } } }
+
+    func start(at t: Double = 0) async throws -> URL {
+        try FileManager.default.createDirectory(at: tmp, withIntermediateDirectories: true)
+        let first = await withCheckedContinuation { k in q.async { self.segment(t > 0 ? self.piece(t) : 0) { k.resume(returning: $0) } } }
+        let head = q.sync { initSegment }
+        guard first != nil, let v = codecString(head) else { throw Failure("This video couldn't be prepared for playback.") }
+        if let b = box(head, "dec3"), b.count >= 7, b[b.count - 2] & 1 == 1 { atmosObjects = Int(b[b.count - 1]) }
+        let a = ["eac3": "ec-3", "ac3": "ac-3", "aac": "mp4a.40.2", "alac": "alac"][media.audioCodec] ?? "mp4a.40.2"
+        var inf = "BANDWIDTH=25000000,CODECS=\"\(v),\(a)\",VIDEO-RANGE=\(media.range),RESOLUTION=\(media.width)x\(media.height)"
+        if media.fps > 0 { inf += String(format: ",FRAME-RATE=%.3f", media.fps) }
+        if media.dolbyVision == 8, media.dvCompat == 1 || media.dvCompat == 4 { inf += ",SUPPLEMENTAL-CODECS=\"dvh1.08.06/\(media.dvCompat == 1 ? "db1p" : "db4h")\"" }
+        master = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-INDEPENDENT-SEGMENTS\n#EXT-X-STREAM-INF:\(inf)\nvideo.m3u8\n"
+        let c = media.cuts, len = c.indices.map { ($0 + 1 < c.count ? c[$0 + 1] : max(media.duration, c[$0] + 0.1)) - c[$0] }
+        playlist = "#EXTM3U\n#EXT-X-VERSION:7\n#EXT-X-TARGETDURATION:\(Int(len.max()!.rounded(.up)))\n#EXT-X-PLAYLIST-TYPE:VOD\n#EXT-X-MAP:URI=\"init.mp4\"\n" + (t > 0 ? String(format: "#EXT-X-START:TIME-OFFSET=%.3f,PRECISE=YES\n", t) : "")
+            + len.enumerated().map { String(format: "#EXTINF:%.5f,\n%d.m4s\n", $1, $0) }.joined() + "#EXT-X-ENDLIST\n"
+        return URL(string: "http://127.0.0.1:\(try await listen())/master.m3u8")!
+    }
+    private func piece(_ t: Double) -> Int { max(0, (media.cuts.firstIndex { $0 > t } ?? media.cuts.count) - 1) }
+    func subtitles(_ index: Int?) { q.async { self.textIndex = index; self.read = []; self.side.forEach { $0.terminate() }; self.side = [] } }
+    /// Makes sure the lines around this moment have been read, also when the video there was loaded earlier.
+    func lines(at t: Double) { q.async { guard let i = self.textIndex, !self.closed else { return }; let n = self.piece(t)
+        guard let from = [n, n + 1].first(where: { $0 < self.media.cuts.count && !self.read.contains($0) }), self.side.count < 2 else { return }
+        let end = min(from + self.batch, self.media.cuts.count), c = self.media.cuts, p = Process(), out = Pipe(); self.read.formUnion(from..<end)
+        var a = ["-v", "error", "-nostdin"]; if from > 0 { a += ["-ss", String(format: "%.3f", c[from] + 0.2)] }; a += ["-copyts", "-i", self.media.source]; if end < c.count { a += ["-to", String(format: "%.3f", c[end])] }
+        p.executableURL = Tools.ffmpeg; p.arguments = a + ["-map", "0:\(i)", "-c:s", "srt", "-flush_packets", "1", "-f", "srt", "pipe:1"]; p.standardOutput = out; p.standardError = FileHandle.nullDevice
+        guard (try? p.run()) != nil else { return }; self.side.append(p); let h = out.fileHandleForReading
+        Thread.detachNewThread { [weak self] in self?.follow(h, i); p.waitUntilExit(); self?.q.async { self?.side.removeAll { $0 === p }; if p.terminationStatus != 0, self?.textIndex == i { self?.read.subtract(from..<end) } } } } }
+    /// Hands over each line as soon as it has been read completely.
+    private func follow(_ h: FileHandle, _ i: Int) { var buf = Data(); let gap = Data("\n\n".utf8)
+        while true { let d = h.availableData; if d.isEmpty { if !buf.isEmpty { onText?(Cue.read(String(decoding: buf, as: UTF8.self)), i) }; return }; buf += d
+            if let r = buf.range(of: gap, options: .backwards) { onText?(Cue.read(String(decoding: buf[..<r.upperBound], as: UTF8.self)), i); buf = Data(buf[r.upperBound...]) } } }
+    func stop() { q.sync { closed = true; side.forEach { $0.terminate() }; running.values.forEach { $0.terminate() }; running = [:]; cache = [:]; listener?.cancel(); let w = waiting.values.flatMap { $0 }; waiting = [:]; w.forEach { $0(nil) } }; try? FileManager.default.removeItem(at: tmp) }
+
+    // MARK: pieces (all on q)
+    private func segment(_ n: Int, _ done: @escaping (Data?) -> Void) {
+        guard !closed, media.cuts.indices.contains(n) else { return done(nil) }
+        if let d = cache[n] { order.removeAll { $0 == n }; order.append(n); done(d); return }
+        waiting[n, default: []].append(done)
+        if !running.keys.contains(where: { n >= $0 && n < $0 + batch }) { run(from: n) }
+    }
+    private func run(from n: Int) {
+        for (k, p) in running where !(k..<(k + batch)).contains(where: { waiting[$0] != nil }) { p.terminate() }  // no longer wanted after a jump
+        let c = media.cuts, end = min(n + batch, c.count), p = Process(), dir = tmp.appendingPathComponent("\(n)-\(UUID().uuidString.prefix(6))")
+        try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
+        for i in 0..<(end - n) { mkfifo(dir.path + "/\(i).mp4", 0o600) }   // pipes, not files: the video only ever passes through memory
+        var a = ["-v", "error", "-nostdin", "-y"]
+        if n > 0 { a += ["-ss", String(format: "%.3f", c[n] + 0.2)] }
+        a += ["-copyts", "-i", media.source]
+        if end < c.count { a += ["-to", String(format: "%.3f", c[end])] }
+        a += ["-map", "0:V:0", "-map", "0:\(media.audioIndex)", "-c", "copy", "-strict", "unofficial"]
+        if media.videoCodec == "hevc" { a += ["-tag:v", media.dolbyVision == 5 ? "dvh1" : "hvc1"] }
+        let times = c[(n + 1)..<max(end, n + 1)].map { String(format: "%.3f", $0 - c[n] - 0.02) }.joined(separator: ",")
+        a += ["-avoid_negative_ts", "disabled", "-f", "segment", "-segment_times", times.isEmpty ? "999999" : times, "-segment_format", "mp4",
+              "-segment_format_options", "movflags=+frag_keyframe+delay_moov+default_base_moof+frag_discont", "-segment_list", "pipe:1", "-segment_list_type", "flat", dir.path + "/%d.mp4"]
+        let text = textIndex, lines = dir.path + "/lines.srt"
+        if let text { mkfifo(lines, 0o600); if end < c.count { a += ["-to", String(format: "%.3f", c[end])] }; a += ["-map", "0:\(text)", "-c:s", "srt", "-flush_packets", "1", "-f", "srt", lines]; read.formUnion(n..<end) }
+        p.executableURL = Tools.ffmpeg; p.arguments = a; let out = Pipe(); p.standardOutput = out; p.standardError = FileHandle.nullDevice
+        var heard = "", announced = n, next = n, parts: [Int: Data] = [:]; let both = DispatchGroup(), over = Flag()
+        func take() { while next < announced, let d = parts.removeValue(forKey: next) { if next < end { accept(next, d) }; next += 1 } }   // whole pieces only
+        both.enter(); out.fileHandleForReading.readabilityHandler = { [weak self] h in   // each finished piece is announced as a line
+            let d = h.availableData; if d.isEmpty { h.readabilityHandler = nil }
+            guard let self else { if d.isEmpty { both.leave() }; return }
+            self.q.async { heard += String(decoding: d, as: UTF8.self); while let i = heard.firstIndex(of: "\n") { heard = String(heard[heard.index(after: i)...]); announced += 1 }; take(); if d.isEmpty { both.leave() } }
+        }
+        if let text { Thread.detachNewThread { [weak self] in let fd = Darwin.open(lines, O_RDONLY); if fd >= 0 { self?.follow(FileHandle(fileDescriptor: fd, closeOnDealloc: true), text) }; over.text = true } } else { over.text = true }
+        func collect() { both.enter(); Thread.detachNewThread { [weak self] in
+            for i in 0..<(end - n) where !over.on { let fd = Darwin.open(dir.path + "/\(i).mp4", O_RDONLY); guard fd >= 0 else { break }
+                let d = FileHandle(fileDescriptor: fd, closeOnDealloc: true).readDataToEndOfFile(); if d.isEmpty { continue }; self?.q.async { parts[n + i] = d; take() } }
+            over.read = true; if let self { self.q.async { both.leave() } } else { both.leave() } } }
+        p.terminationHandler = { _ in over.on = true; DispatchQueue.global().async { while !over.read || !over.text { if !over.text { let fd = Darwin.open(lines, O_WRONLY | O_NONBLOCK); if fd >= 0 { Darwin.close(fd) } }; for i in 0..<(end - n) { let fd = Darwin.open(dir.path + "/\(i).mp4", O_WRONLY | O_NONBLOCK); if fd >= 0 { Darwin.close(fd) } }; usleep(20000) } } }   // wakes a reader whose writer is gone
+        running[n] = p; do { try p.run(); collect() } catch { running[n] = nil; over.on = true; let fd = Darwin.open(lines, O_WRONLY | O_NONBLOCK); if fd >= 0 { Darwin.close(fd) }; out.fileHandleForReading.readabilityHandler = nil; both.leave(); waiting.removeValue(forKey: n)?.forEach { $0(nil) } }
+        both.notify(queue: q) { [weak self] in try? FileManager.default.removeItem(at: dir); guard let self else { return }
+            if self.running[n] === p { self.running[n] = nil }; if next < end, self.textIndex == text { self.read.subtract(next..<end) }
+            for k in next..<max(end, next) where !self.running.keys.contains(where: { k >= $0 && k < $0 + self.batch }) { self.waiting.removeValue(forKey: k)?.forEach { $0(nil) } } }
+    }
+    private final class Flag { private let l = NSLock(); private var a = false, b = false, c = false
+        var text: Bool { get { l.withLock { c } } set { l.withLock { c = newValue } } }
+        var on: Bool { get { l.withLock { a } } set { l.withLock { a = newValue } } }; var read: Bool { get { l.withLock { b } } set { l.withLock { b = newValue } } } }
+    private func accept(_ n: Int, _ d: Data) {
+        guard !closed else { return }
+        var o = 0, head = Data(), body = Data()
+        while o + 8 <= d.count { let z = Int(d[o]) << 24 | Int(d[o + 1]) << 16 | Int(d[o + 2]) << 8 | Int(d[o + 3]), t = String(decoding: d[(o + 4)..<(o + 8)], as: UTF8.self); guard z >= 8, o + z <= d.count else { break }
+            if t == "ftyp" || t == "moov" { head += d[o..<(o + z)] } else if t == "moof" || t == "mdat" { body += d[o..<(o + z)] }; o += z }
+        if initSegment.isEmpty { initSegment = head }
+        cache[n] = body; order.removeAll { $0 == n }; order.append(n)
+        var total = cache.values.reduce(0) { $0 + $1.count }
+        while total > limit, order.count > 2 { total -= cache.removeValue(forKey: order.removeFirst())?.count ?? 0 }
+        waiting.removeValue(forKey: n)?.forEach { $0(body) }
+    }
+
+    // MARK: local server, reachable from this Mac only
+    private func listen() async throws -> UInt16 {
+        let p = NWParameters.tcp; p.requiredLocalEndpoint = .hostPort(host: "127.0.0.1", port: .any); let l = try NWListener(using: p); listener = l
+        l.newConnectionHandler = { [weak self] c in guard let self else { return }; c.start(queue: self.q); self.read(c, Data()) }
+        return try await withCheckedThrowingContinuation { k in
+            l.stateUpdateHandler = { s in switch s { case .ready: l.stateUpdateHandler = nil; k.resume(returning: l.port!.rawValue); case .failed(let e): l.stateUpdateHandler = nil; k.resume(throwing: e); default: break } }
+            l.start(queue: q) }
+    }
+    private func read(_ c: NWConnection, _ buf: Data) {
+        c.receive(minimumIncompleteLength: 1, maximumLength: 65536) { [weak self] d, _, end, err in
+            guard let self, err == nil else { return c.cancel() }; let b = buf + (d ?? Data())
+            guard let stop = b.range(of: Data("\r\n\r\n".utf8)) else { return end || b.count > 65536 ? c.cancel() : self.read(c, b) }
+            let path = String(decoding: b, as: UTF8.self).split(separator: " ").dropFirst().first.map(String.init) ?? ""
+            let send: (String, Data?) -> Void = { type, body in
+                let h = "HTTP/1.1 \(body == nil ? "404 Not Found" : "200 OK")\r\nContent-Type: \(type)\r\nContent-Length: \(body?.count ?? 0)\r\n\r\n"
+                c.send(content: Data(h.utf8) + (body ?? Data()), completion: .contentProcessed { e in e == nil ? self.read(c, Data(b[stop.upperBound...])) : c.cancel() }) }
+            let asked = Date(); if Engine.trace { print(String(format: "  %.3f ask %@", asked.timeIntervalSince1970.truncatingRemainder(dividingBy: 1000), path)) }
+            switch path {
+            case "/master.m3u8": send("application/vnd.apple.mpegurl", Data(self.master.utf8))
+            case "/video.m3u8": send("application/vnd.apple.mpegurl", Data(self.playlist.utf8))
+            case "/init.mp4": send("video/mp4", self.initSegment)
+            default: if let n = Int(path.dropFirst().replacingOccurrences(of: ".m4s", with: "")) { self.segment(n) { if Engine.trace { print(String(format: "  %.3f sent %d after %.0f ms", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000), n, -asked.timeIntervalSinceNow * 1000)) }; send("video/iso.segment", $0) } } else { send("text/plain", nil) }
+            }
+        }
+    }
+    private func codecString(_ d: Data) -> String? {
+        if let a = box(d, "avcC"), a.count > 4 { return String(format: "avc1.%02X%02X%02X", a[1], a[2], a[3]) }
+        guard let h = box(d, "hvcC"), h.count > 13 else { return nil }
+        if media.dolbyVision == 5 { return "dvh1.05.06" }
+        let compat = h[2..<6].reduce(UInt32(0)) { $0 << 8 | UInt32($1) }; var rev: UInt32 = 0; for i in 0..<32 where compat >> i & 1 == 1 { rev |= 1 << (31 - i) }
+        var cons = Array(h[6..<12]); while cons.last == 0 { cons.removeLast() }
+        return "hvc1.\(["", "A", "B", "C"][Int(h[1] >> 6)])\(h[1] & 31)." + String(rev, radix: 16, uppercase: true) + "." + (h[1] >> 5 & 1 == 1 ? "H" : "L") + "\(h[12])" + cons.map { "." + String($0, radix: 16, uppercase: true) }.joined()
+    }
+}

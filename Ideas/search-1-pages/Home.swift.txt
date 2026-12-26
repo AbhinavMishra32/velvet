@@ -1,0 +1,218 @@
+import SwiftUI
+
+/// One continuous scene. Nothing fades: the camera travels over the wall and into films, and panels grow out of their buttons.
+struct Canvas: View {
+    @ObservedObject var b: Browser; @ObservedObject var f: Finder; @ObservedObject var show: Show; let player: PlayerModel; let playFile: (Title) -> Void, play: (Version, Title) -> Void
+    var body: some View {
+        GeometryReader { g in
+            let s = g.size, still = player.visible, z = still ? b.size : s, open = b.open != nil, brief = f.quality && f.best != nil, series = b.open?.type == "series", foot = series && !brief ? Guide.base(s.height) : 64, lift = brief ? 64 + Versions.high + 20 : foot + 78
+            ZStack(alignment: .topLeading) {
+                ZStack(alignment: .topLeading) {
+                Color(white: 0.04)
+                Group { if b.mode == "shelf" { Shelf(b: b, lift: lift, size: z, brief: brief) } else { Wall(b: b, lift: lift, size: z, brief: brief) } }.offset(y: b.arrived ? (b.searching ? -z.height - 40 : 0) : z.height).allowsHitTesting(!b.searching)
+                SearchResults(b: b).frame(width: z.width, height: z.height).background(Color(white: 0.04)).offset(y: b.searching ? 0 : z.height + 20).allowsHitTesting(b.searching && !open)
+                if let t = b.guest { Film(tile: b.tiles[t.id], title: t, size: z, open: true, small: false, brief: brief, lift: lift, depth: 0).offset(y: open && b.searching ? 0 : z.height + 40).allowsHitTesting(open) }
+                }.frame(width: z.width, height: z.height).frame(width: s.width, height: s.height)   // while the window takes the shape of a film, the pages behind it hold still
+                .opacity(show.on ? 0 : 1)   // the opening shows the same picture in the same place
+                if show.on, let t = b.open { Overture(show: show, player: player, tile: b.tiles[t.id], title: t, lift: lift, size: s, full: z).transition(.identity) }
+                if f.quality { Color.clear.contentShape(Rectangle()).onTapGesture { f.toggleQuality(false) } }   // click anywhere else to close
+                HStack(alignment: .bottom, spacing: 0) {
+                    Button(action: start) { Label(f.sources.isEmpty ? "Add an Add-on" : f.episode.map { ($0.season ?? 0) == 0 ? "Play Special \($0.index)" : "Play S\($0.season ?? 0) E\($0.index)" } ?? "Play", systemImage: f.sources.isEmpty ? "plus" : "play.fill").font(.headline).padding(.horizontal, 26).frame(height: 46).foregroundStyle(.black).background(.white, in: Capsule()) }.buttonStyle(Press()).disabled(!f.sources.isEmpty && f.best == nil).modifier(Aside(on: brief))
+                    ZStack(alignment: .bottomLeading) {
+                        if !f.sources.isEmpty, f.best == nil { Text(f.searching ? "Finding the best version…" : "No playable version found").font(.callout.weight(.medium)).opacity(0.8).frame(height: 46) }
+                        Versions(f: f, openFile: { f.toggleQuality(false); if let t = b.open { playFile(t) } }) { v in f.toggleQuality(false); if let t = b.open { play(v, t) } }
+                    }
+                }
+                    .padding(.leading, 48).padding(.bottom, foot).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading).offset(y: open && !show.dark ? 0 : foot + 106).allowsHitTesting(open && !show.on)
+                Season(g: f.guide, on: series && !brief && !show.dark, size: s, play: start).allowsHitTesting(open && !show.on)
+                if f.panel != .none { Color.clear.contentShape(Rectangle()).onTapGesture { f.show(.none) } }   // click anywhere else to close
+                if let p = b.problem { VStack(spacing: 12) { Text(p); Button("Try Again") { Task { await b.start() } } }.frame(maxWidth: .infinity, maxHeight: .infinity) }
+            }.clipShape(Rectangle().inset(by: player.show.on ? -240 : 0)).environment(\.guide, f.guide).onAppear { b.size = s; f.go = start }.onChange(of: z) { _, n in b.size = n }
+        }.foregroundStyle(.white).task { if b.rows.isEmpty { await b.start() } }.onChange(of: b.open) { _, t in f.opened(t) }
+    }
+    private func start() { if f.sources.isEmpty { f.show(.sources) } else if let v = f.best, let t = b.open { f.toggleQuality(false); play(v, t) } }
+}
+
+/// The strip waits below the window until a series is open.
+struct Season: View {
+    @ObservedObject var g: Guide; let on: Bool, size: CGSize, play: () -> Void
+    var body: some View { let up = on && !g.parts.isEmpty, high = Guide.high(size.height)
+        Ribbon(g: g, wide: size.width - 96, high: high, play: play).frame(width: size.width, height: size.height, alignment: .bottomLeading).offset(y: up ? -34 : high + 80).animation(Motion.travel, value: up) }
+}
+
+/// Every film is a window-shaped picture. One number, the zoom, takes the camera from the whole wall to inside a single film.
+struct Wall: View {
+    @ObservedObject var b: Browser; let lift: CGFloat, size: CGSize; var brief = false; @GestureState private var held: CGFloat? = nil
+    struct Spot: Identifiable { let id: String, r: Int, c: Int, title: Title }
+    var body: some View {
+        let open = b.open != nil && !b.searching, z = open ? 1 : b.zoom, w = size.width * z, h = size.height * z, gx = 22 * min(1, z * 1.6), gy: CGFloat = z < 0.4 ? 46 : 66
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            ForEach(spots(z)) { p in let at = b.cols[b.kind(p.r)], on = p.r == b.row && p.c == at, x = size.width / 2 + CGFloat(p.c - at) * (w + gx) + (p.r == b.row ? b.pan.width : 0), y = size.height / 2 + CGFloat(p.r - b.row) * (h + gy) + b.pan.height
+                Film(tile: b.tiles[p.title.id], title: p.title, size: CGSize(width: w, height: h), open: open && on, small: z < 0.4, quiet: p.r != b.row && z >= 0.4, brief: brief, lift: lift, depth: (x - size.width / 2) / size.width)
+                    .clipShape(RoundedRectangle(cornerRadius: open ? 0 : z < 0.4 ? 14 : 24, style: .continuous)).onTapGesture { b.tap(p.r, p.c) }.position(x: x, y: y).zIndex(on ? 1 : 0).transition(.identity)
+                    .accessibilityElement().accessibilityLabel(p.title.name).accessibilityAddTraits(.isButton)
+            }
+            ForEach(b.rows.isEmpty ? [] : Array((b.row - (z < 0.4 ? 3 : 1))...(b.row + (z < 0.4 ? 3 : 1))), id: \.self) { r in
+                Text(b.rows[b.kind(r)].id).font(.system(size: z < 0.4 ? 15 : 20, weight: .semibold)).frame(width: 300, alignment: .leading).position(x: (size.width - w) / 2 + 154, y: size.height / 2 + CGFloat(r - b.row) * (h + gy) + b.pan.height - h / 2 - (z < 0.4 ? 18 : 24)).transition(.identity) }
+        }.contentShape(Rectangle()).gesture(MagnifyGesture().updating($held) { v, st, _ in let from = st ?? b.zoom; st = from; Task { @MainActor in b.pinch(v.magnification, from: from) } }.onEnded { _ in b.pinched() }).allowsHitTesting(!open)
+    }
+    /// Films in view, plus a margin so arrivals always start out of sight.
+    func spots(_ z: CGFloat) -> [Spot] {
+        let wide = Int((0.5 / z).rounded(.up)) + 2, tall = z < 0.4 ? 3 : 1
+        guard !b.rows.isEmpty else { return [] }
+        return ((b.row - tall)...(b.row + tall)).flatMap { r in let at = b.cols[b.kind(r)]; return ((at - wide)...(at + wide)).map { Spot(id: "\(r)/\($0)", r: r, c: $0, title: b.film(r, $0)) } }
+    }
+}
+
+/// Home: films in calm, even rows that scroll like any Mac window. The film under the pointer comes forward, its neighbours make room, and its colours light the page.
+struct Shelf: View {
+    @ObservedObject var b: Browser; let lift: CGFloat, size: CGSize; var brief = false
+    static let side: CGFloat = 40, gap: CGFloat = 20, head: CGFloat = 58, foot: CGFloat = 26, sky: CGFloat = 72
+    var n: Int { max(2, Int((size.width - 2 * Self.side + Self.gap) / 300)) }
+    var w: CGFloat { (size.width - 2 * Self.side - CGFloat(n - 1) * Self.gap) / CGFloat(n) }
+    var h: CGFloat { w * 9 / 16 }
+    func lines(_ r: Int) -> Int { (b.rows[r].titles.count + n - 1) / n }
+    func start(_ r: Int) -> CGFloat { (0..<r).reduce(0) { $0 + Self.head + CGFloat(lines($1)) * (h + Self.gap) + Self.foot } }
+    /// Where a film sits on the page, before scrolling.
+    func spot(_ r: Int, _ c: Int) -> CGPoint { CGPoint(x: Self.side + CGFloat(c % n) * (w + Self.gap), y: start(r) + Self.head + CGFloat(c / n) * (h + Self.gap)) }
+    var body: some View {
+        let inside = b.open != nil && b.flight != nil && !b.searching
+        ZStack(alignment: .topLeading) {
+            Color.clear
+            if !b.rows.isEmpty {
+                ScrollViewReader { scroll in
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(b.rows.indices, id: \.self) { r in
+                                Text(Dock.kinds.first { $0.0 == b.rows[r].id }?.1 ?? b.rows[r].id).font(.system(size: 26, weight: .bold)).padding(.bottom, 14).frame(height: Self.head, alignment: .bottomLeading).padding(.leading, Self.side).id("section\(r)").accessibilityAddTraits(.isHeader)
+                                ForEach(0..<lines(r), id: \.self) { l in line(r, l).id("\(r)-\(l)") }
+                                Color.clear.frame(height: Self.foot)
+                            }
+                        }.background(alignment: .topLeading) { glow }
+                    }.contentMargins(.top, Self.sky, for: .scrollContent).contentMargins(.bottom, 30, for: .scrollContent).scrollIndicators(.automatic)
+                    .onScrollGeometryChange(for: CGFloat.self) { $0.contentOffset.y + $0.contentInsets.top } action: { _, y in b.top = y; let p = b.rows.indices.last { start($0) <= y + size.height * 0.35 } ?? 0; if p != b.page { withAnimation(Motion.travel) { b.page = p } } }
+                    .onChange(of: b.reveal) { _, to in guard !to.isEmpty else { return }; withAnimation(Motion.travel) { scroll.scrollTo(to, anchor: to.hasPrefix("section") ? .top : nil) } }
+                }.allowsHitTesting(!inside)
+                if let t = b.flight { let p = spot(b.kind(b.row), b.cols[b.kind(b.row)]), y = p.y - b.top + Self.sky
+                    Film(tile: b.tiles[t.id], title: t, size: inside ? size : CGSize(width: w, height: h), open: inside, small: !inside, brief: brief, lift: lift, depth: 0)
+                        .clipShape(RoundedRectangle(cornerRadius: inside ? 0 : 14, style: .continuous)).offset(x: inside ? 0 : p.x, y: inside ? 0 : y).transition(.identity).allowsHitTesting(false) }
+            }
+        }.onAppear { b.across = n }.onChange(of: n) { _, k in b.across = k }
+    }
+    func line(_ r: Int, _ l: Int) -> some View {
+        let from = l * n, to = min(from + n, b.rows[r].titles.count), at = (from..<to).first { b.lit == "\(r)/\($0)" }
+        return HStack(spacing: Self.gap) { ForEach(from..<to, id: \.self) { c in let t = b.rows[r].titles[c], on = at == c
+            Film(tile: b.tiles[t.id], title: t, size: CGSize(width: w, height: h), open: false, small: true, told: on, lift: lift, depth: 0)
+                .clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous)).scaleEffect(on ? 1.03 : 1).offset(x: at.map { c == $0 ? 0 : (c < $0 ? -1 : 1) * w * 0.012 } ?? 0).zIndex(on ? 1 : 0).opacity(b.flight == t && b.kind(b.row) == r && b.cols[r] == c ? 0 : 1)
+                .onHover { $0 ? b.light(r, c) : b.unlight(r, c) }.onTapGesture { b.light(r, c); b.enter() }
+                .onAppear { Task { await b.load(t) } }.onDisappear { b.drop(t) }
+                .accessibilityElement().accessibilityLabel(t.name).accessibilityAddTraits(.isButton).accessibilityAction { b.light(r, c); b.enter() }
+        } }.padding(.leading, Self.side).frame(height: h + Self.gap, alignment: .top).zIndex(at == nil ? 0 : 1)
+    }
+    /// One light behind the page. It takes the colours of the film in hand and glides to the next one.
+    @ViewBuilder var glow: some View {
+        let r = b.kind(b.row), p = spot(r, b.cols[r])
+        if let t = b.focus, let i = b.tiles[t.id]?.art { Image(decorative: i, scale: 1).resizable().interpolation(.low).frame(width: 64, height: 36).blur(radius: 9).frame(width: 110, height: 78).drawingGroup().scaleEffect(x: w * 3.2 / 110, y: h * 3.4 / 78).frame(width: 1, height: 1).opacity(0.42).offset(x: p.x + w / 2, y: p.y + h / 2).transition(.identity).allowsHitTesting(false) }
+    }
+}
+
+struct Film: View {
+    let tile: Tile?, title: Title, size: CGSize, open: Bool, small: Bool; var quiet = false, told = false, brief = false, gone = false; let lift: CGFloat, depth: CGFloat; @Environment(\.guide) private var guide
+    var body: some View {
+        let t = tile?.title ?? title
+        ZStack(alignment: .bottomLeading) {
+            Color(white: 0.1)
+            if let i = tile?.art { Image(decorative: i, scale: 1).resizable().scaledToFill().frame(width: size.width * 1.08, height: size.height * 1.02).offset(x: -depth * size.width * 0.07).frame(width: size.width, height: size.height).clipped() }   // the picture lags a little behind its frame, for depth
+            LinearGradient(stops: [.init(color: .clear, location: 0.3), .init(color: .black.opacity(0.38), location: 0.62), .init(color: .black.opacity(0.72), location: 1)], startPoint: .top, endPoint: .bottom)
+            VStack(alignment: .leading, spacing: 10) {
+                Group { if let l = tile?.logo { Image(decorative: l, scale: 2).renderingMode(tile?.dark == true ? .template : .original).resizable().scaledToFit() } else { Text(t.name).font(.system(size: small ? 20 : 40, weight: .bold)).lineLimit(2).minimumScaleFactor(0.5) } }
+                    .frame(width: small ? size.width * 0.5 : min(size.width * 0.36, 380), height: small ? min(44, size.height * 0.36) : open ? 120 : 96, alignment: .bottomLeading)
+                VStack(alignment: .leading, spacing: 10) {
+                    Text(t.facts).font(.callout.weight(.medium)).lineLimit(1)
+                    Group { if open, let guide { Plot(title: t, g: guide, fixed: t.type == "series") } else { Text(t.description ?? "").font(.system(size: 15)).lineSpacing(3).lineLimit(3).frame(width: 520, alignment: .leading) } }   // fixed, so lines never re-wrap while the film grows
+                       .fixedSize(horizontal: false, vertical: true).frame(height: open ? nil : 0, alignment: .top).clipped()
+                }.frame(height: small ? (told ? 18 : 0) : open && brief ? 0 : nil, alignment: .top).clipped()
+            }.frame(maxWidth: .infinity, alignment: .leading).shadow(color: .black.opacity(0.5), radius: 12).padding(.leading, open ? 48 : small ? 18 : 32).padding(.bottom, open ? lift : small ? 8 : 18).offset(y: quiet ? 220 : gone ? 560 : 0)   // rows above and below show only their pictures
+        }.frame(width: size.width, height: size.height, alignment: .bottomLeading).clipped().contentShape(Rectangle())
+    }
+}
+
+struct PosterArt: View {
+    let title: Title; @StateObject private var box = ImageBox()
+    var body: some View {
+        GeometryReader { g in ZStack { Color(white: 0.16)
+            if let i = box.image ?? Images.shared.ready(title.poster ?? "", 640) { Image(decorative: i, scale: 2).resizable().scaledToFill().frame(width: g.size.width, height: g.size.height).clipped() } else { Text(title.name).font(.callout.weight(.medium)).multilineTextAlignment(.center).padding(10) } } }
+            .task(id: title.poster) { await box.load(title.poster, 640, clear: true) }
+    }
+}
+struct SearchResults: View {
+    @ObservedObject var b: Browser
+    var body: some View {
+        ScrollView { LazyVGrid(columns: [GridItem(.adaptive(minimum: 150), spacing: 22)], spacing: 26) { ForEach(b.results) { t in
+            Button { b.enter(found: t) } label: { PosterArt(title: t).aspectRatio(2 / 3, contentMode: .fit).clipShape(RoundedRectangle(cornerRadius: 14, style: .continuous)) }.buttonStyle(Press()).accessibilityLabel(t.name).transition(.offset(y: 900)) } }.padding(.horizontal, 48).padding(.top, 92).padding(.bottom, 40) }.scrollIndicators(.never)
+    }
+}
+
+/// Drops of glass at the top. They split, stretch and flow together as you move, and a lens slides to where you are on the wall.
+struct Dock: View {
+    @ObservedObject var b: Browser; @ObservedObject var f: Finder; @ObservedObject var player: PlayerModel; @FocusState private var typing: Bool; @Namespace private var glass; @Namespace private var lens
+    static let kinds = [("Popular Films", "Films"), ("Popular Series", "Series"), ("Top Rated Films", "Top Films"), ("Top Rated Series", "Top Series")]
+    var body: some View {
+        let film = player.visible && player.onStage, back = b.open != nil || b.searching || b.zoom < 0.4, wall = b.open == nil && !b.searching
+        GeometryReader { g in
+            ZStack(alignment: .top) {
+                LinearGradient(colors: [.black.opacity(0.5), .black.opacity(0.35), .clear], startPoint: .top, endPoint: .bottom).frame(height: 130).allowsHitTesting(false)   // Apple's own remedy for bright pictures: dim what lies under the glass
+                Popout(open: f.panel == .sources, anchor: UnitPoint(x: 0.5, y: 0)) { AddOns(f: f) }.frame(width: 400, height: min(440, 124 + CGFloat(max(1, f.sources.count)) * 53 + (f.note.isEmpty ? 0 : 40))).padding(.top, 66)
+                Popout(open: f.panel == .settings, anchor: UnitPoint(x: 0.5, y: 0)) { Settings(b: b) }.frame(width: 440, height: min(Settings.high, g.size.height - 90)).padding(.top, 66)
+                GlassEffectContainer(spacing: 16) {
+                    HStack(spacing: 10) {
+                        if back { drop("chevron.left", "Back (Esc)") { b.back() }.glassEffectID("back", in: glass) }
+                        HStack(spacing: 0) { Image(systemName: "magnifyingglass").font(.system(size: 15, weight: .semibold)).frame(width: 44, height: 44)
+                            TextField("Search", text: $b.query, prompt: Text("Films and series").foregroundStyle(.white.opacity(0.7))).textFieldStyle(.plain).font(.system(size: 15, weight: .medium)).frame(width: 260).focused($typing).disabled(!b.searching).allowsHitTesting(b.searching)
+                                .onChange(of: b.query) { b.queryChanged() }.onChange(of: b.searching) { _, on in Task { @MainActor in try? await Task.sleep(for: .milliseconds(60)); typing = on } }
+                        }.frame(width: b.searching && b.open == nil ? 320 : 44, height: 44, alignment: .leading).clipShape(Capsule()).contentShape(Capsule()).onTapGesture { if !b.searching || b.open != nil { b.toggleSearch() } }.glassEffect(.regular.interactive(), in: Capsule()).glassEffectID("search", in: glass).help("Search (Command K)")
+                        if wall { HStack(spacing: 0) { ForEach(Self.kinds, id: \.0) { id, name in let on = !b.rows.isEmpty && b.rows[b.mode == "shelf" ? b.page : b.kind(b.row)].id == id
+                            Button { b.visit(id) } label: { Text(name).font(.system(size: 14, weight: .semibold)).padding(.horizontal, 16).frame(height: 36).background { if on { Capsule().fill(.white.opacity(0.24)).matchedGeometryEffect(id: "lens", in: lens) } }.contentShape(Capsule()) }.buttonStyle(.plain) } }.padding(4).shadow(color: .black.opacity(0.35), radius: 4).glassEffect(.regular, in: Capsule()).glassEffectID("kinds", in: glass) }
+                        drop("puzzlepiece.extension", "Add-ons") { f.show(f.panel == .sources ? .none : .sources) }.glassEffectID("addons", in: glass)
+                        drop("gearshape", "Settings") { f.show(f.panel == .settings ? .none : .settings) }.glassEffectID("settings", in: glass)
+                    }
+                }.padding(.top, 8)
+            }.frame(maxWidth: .infinity, alignment: .top).offset(y: film || !b.arrived ? -560 : 0)
+        }.foregroundStyle(.white).animation(Motion.travel, value: film).animation(Motion.travel, value: back).allowsHitTesting(!film)
+    }
+    func drop(_ icon: String, _ help: String, _ go: @escaping () -> Void) -> some View { Button(action: go) { Image(systemName: icon).font(.system(size: 15, weight: .semibold)).shadow(color: .black.opacity(0.35), radius: 4).frame(width: 44, height: 44).contentShape(Circle()) }.buttonStyle(Press()).glassEffect(.regular.interactive(), in: Circle()).help(help) }
+}
+
+struct Settings: View {
+    @ObservedObject var b: Browser
+    @AppStorage("glass") private var glass = "clear"; @AppStorage("picture") private var picture = "best"; @AppStorage("memory") private var memory = 256
+    @AppStorage("range", store: Taste.store) private var range = "hdr"; @AppStorage("space", store: Taste.store) private var space = "full"; @AppStorage("audioLanguage") private var speech = ""; @AppStorage("textLanguage") private var text = ""
+    static let high: CGFloat = 532
+    /// Yours first, then the most common ones. A language already in use is always in the list.
+    private func languages(_ now: String) -> [String] { var out: [String] = []; for l in Locale.preferredLanguages + [now, "en", "es", "fr", "de", "it", "pt", "hi", "ja", "ko", "zh", "ar", "ru"] where !l.isEmpty && !out.contains(where: { Track.same($0, l) }) { out.append(l) }; return out }
+    private func language(_ name: String, _ none: String, _ v: Binding<String>) -> some View { let all = languages(v.wrappedValue)
+        return Picker(name, selection: Binding(get: { all.first { Track.same($0, v.wrappedValue) } ?? "" }, set: { v.wrappedValue = $0 })) { Text(none).tag(""); Divider(); ForEach(all, id: \.self) { Text(Track.language($0)).tag($0) } } }
+    var body: some View {
+        Form {
+            Section("Picture") {
+                Picker("Quality", selection: $picture) { Text("Best available").tag("best"); Text("Up to 1080p").tag("1080") }
+                Toggle("HDR and Dolby Vision", isOn: Binding(get: { range != "standard" }, set: { range = $0 ? "hdr" : "standard" }))
+            }
+            Section("Sound and subtitles") {
+                Picker("Sound", selection: $space) { Text("Dolby Atmos and surround").tag("full"); Text("Stereo").tag("stereo") }
+                language("Spoken language", "As the film was made", $speech)
+                language("Subtitles", "Off", $text)
+            }
+            Section {
+                Picker("Home", selection: Binding(get: { b.mode }, set: { b.choose($0) })) { Text("Shelves").tag("shelf"); Text("Wall").tag("wall") }
+                Picker("Glass", selection: $glass) { Text("Clear").tag("clear"); Text("Same as macOS").tag("system") }
+                Picker("Memory for streaming", selection: $memory) { Text("128 MB").tag(128); Text("256 MB").tag(256); Text("512 MB").tag(512) }
+            } header: { Text("App") } footer: { Text("Films are never saved to disk. Glass changes the next time you open the app.") }
+        }.formStyle(.grouped).scrollContentBackground(.hidden).scrollBounceBehavior(.basedOnSize).tint(.green)
+    }
+}
+
+struct Press: ButtonStyle { var deep = 0.95; func makeBody(configuration c: Configuration) -> some View { c.label.scaleEffect(c.isPressed ? deep : 1).animation(c.isPressed ? Motion.push : Motion.lift, value: c.isPressed) } }
+/// Play and the episode slip out of the way while a version is being chosen.
+struct Aside: ViewModifier { let on: Bool; func body(content: Content) -> some View { content.fixedSize().padding(.trailing, 12).offset(y: on ? 130 : 0).frame(width: on ? 0 : nil, alignment: .leading).allowsHitTesting(!on) } }

@@ -1,0 +1,114 @@
+import SwiftUI
+
+/// Where the pointer is. Kept apart, so that only what is under it redraws.
+final class Hand: ObservableObject {
+    @Published var on = false
+    @Published var over: Int?          // the frame under the pointer
+    @Published var lean: CGFloat = 0   // -1 to 1 across the frame
+    private var wait: Task<Void, Never>?, been = false
+    /// Resting at the window's left edge brings a hidden strip out over the page. It goes again once the pointer has been on it and left.
+    @MainActor func edge(_ p: CGPoint?, _ b: Browser) {
+        func soon(_ ms: Int, _ on: Bool) { guard wait == nil else { return }; wait = Task { @MainActor [weak self] in try? await Task.sleep(for: .milliseconds(ms)); guard !Task.isCancelled else { return }; self?.wait = nil; self?.been = false; b.glance(on) } }
+        func calm() { wait?.cancel(); wait = nil }
+        guard b.peek else { been = false; if let p, p.x < 5, p.y > 60, !b.shown { soon(90, true) } else { calm() }; return }
+        if let p, p.x < Strip.wide { been = true; calm() } else if p == nil { soon(600, false) } else if been { soon(220, false) }
+    }
+}
+
+/// The sidebar is a strip of film. Every frame is a window into a place in the app and shows what is really there. The one under the pointer opens and the others make room; the one you are in slides out until it touches the page.
+struct Strip: View {
+    @ObservedObject var b: Browser; @ObservedObject var d: Diary; let high: CGFloat, play: (Visit, Double) -> Void
+    @StateObject private var hand = Hand(); @FocusState private var typing: Bool
+    static let wide: CGFloat = 236, head: CGFloat = 52, bar: CGFloat = 38, gap: CGFloat = 6, left: CGFloat = 10, tuck: CGFloat = 16
+    static let kinds = [("Popular Films", "Films"), ("Popular Series", "Series"), ("Top Rated Films", "Top Films"), ("Top Rated Series", "Top Series")]
+    private var here: Int? { if b.place == .settings { return nil }; if b.place == .history { return Self.kinds.count }; guard !b.searching, !b.rows.isEmpty else { return nil }; let id = b.rows[b.mode == "shelf" ? min(b.page, b.rows.count - 1) : b.kind(b.row)].id; return Self.kinds.firstIndex { $0.0 == id } }
+    var body: some View {
+        let n = Self.kinds.count + 1, top = Self.head + Self.bar + 14, room = high - top - Self.bar - 26, here = here, open = hand.over ?? here, full = min(280, room * 0.42)
+        let thin = (room - Self.gap * CGFloat(n - 1) - (open == nil ? 0 : full)) / CGFloat(open == nil ? n : n - 1), shown = b.shown
+        ZStack(alignment: .topLeading) {
+            Color(white: 0.04).frame(width: Self.wide + 60).offset(x: -60).shadow(color: .black.opacity(b.peek ? 0.6 : 0), radius: 30).offset(x: shown ? 0 : -Self.wide - 90).animation(Motion.rise(shown, 0), value: shown)
+            search.modifier(Threaded(on: shown, order: 0)).offset(y: Self.head)
+            ForEach(0..<n, id: \.self) { i in let past = i == n - 1, on = open == i, now = here == i, y = top + CGFloat(i) * (thin + Self.gap) + (open.map { $0 < i } == true ? full - thin : 0)
+                Gate(name: past ? "History" : Self.kinds[i].1, link: past ? scene : film(i), visit: past ? d.visits.first : nil, on: on, now: now, tall: on ? full : thin, full: full, lean: on ? hand.lean : 0, play: play)
+                    .accessibilityElement(children: .combine).accessibilityLabel(past ? "History" : Self.kinds[i].1).accessibilityAddTraits(now ? [.isButton, .isSelected] : .isButton).accessibilityAction { go(i) }
+                    .modifier(Threaded(on: shown, order: i + 1)).offset(y: y) }
+            Color.clear.frame(width: Self.wide, height: room).contentShape(Rectangle())
+                .onContinuousHover { if case .active(let p) = $0 { point(p, room, n) } else { withAnimation(Motion.reach) { hand.over = nil; hand.lean = 0 } } }
+                .onTapGesture { p in let i = min(n - 1, max(0, Int(p.y / room * CGFloat(n)))); if i == n - 1, let v = d.visits.first, !v.done, p.x > Self.wide - Self.tuck - 66, p.y > room - 62 { play(v, v.at) } else { go(i) } }.offset(y: top).allowsHitTesting(shown).accessibilityHidden(true)
+            Button { b.turn(to: .settings) } label: { bar("gearshape", b.place == .settings) { Text("Settings") } }.buttonStyle(Press(deep: 0.98)).modifier(Threaded(on: shown, order: n + 1)).offset(y: high - Self.bar - 12).accessibilityAddTraits(b.place == .settings ? .isSelected : [])
+        }.frame(width: Self.wide, height: high, alignment: .topLeading).foregroundStyle(.white).allowsHitTesting(shown).accessibilityHidden(!shown)
+    }
+    /// Every frame owns an equal share of the height, so the strip never moves away from under the pointer.
+    private func point(_ p: CGPoint, _ room: CGFloat, _ n: Int) {
+        let i = min(n - 1, max(0, Int(p.y / room * CGFloat(n)))); if hand.over != i { withAnimation(Motion.reach) { hand.over = i } }
+        let x = min(1, max(-1, p.x / Self.wide * 2 - 1)); if abs(x - hand.lean) > 0.02 { withAnimation(Motion.reach) { hand.lean = x } }
+    }
+    private func go(_ i: Int) { i < Self.kinds.count ? b.visit(Self.kinds[i].0) : b.turn(to: .history) }
+    /// The film last in hand in that section.
+    private func film(_ i: Int) -> String? { guard let r = b.rows.firstIndex(where: { $0.id == Self.kinds[i].0 }) else { return nil }; let t = b.rows[r].titles; return t[b.wrap(b.cols[r], t.count)].background }
+    private var scene: String? { d.visits.first.map { Diary.scene($0.id).absoluteString + "#\(Int($0.ended.timeIntervalSince1970))" } }
+    private var search: some View {
+        bar("magnifyingglass", b.searching) {
+            TextField("Search", text: $b.query, prompt: Text("Search").foregroundStyle(.white.opacity(b.searching ? 0.5 : 1))).textFieldStyle(.plain).focused($typing).disabled(!b.searching || !b.shown).allowsHitTesting(b.searching)
+                .onChange(of: b.query) { b.queryChanged() }.onChange(of: b.searching && b.shown) { _, on in Task { @MainActor in try? await Task.sleep(for: .milliseconds(60)); typing = on } }
+        }.onTapGesture { if !b.searching || b.open != nil { b.toggleSearch() } }.help("Search (Command K)")
+    }
+    private func bar<V: View>(_ icon: String, _ now: Bool, @ViewBuilder _ what: () -> V) -> some View {
+        HStack(spacing: 9) { Image(systemName: icon).font(.system(size: 14, weight: .semibold)).frame(width: 18); what().font(.system(size: 15, weight: .semibold)); Spacer(minLength: 0) }.padding(.horizontal, 13)
+            .frame(width: Self.wide - Self.left - (now ? 0 : Self.tuck), height: Self.bar).background(.white.opacity(now ? 0.18 : 0.08)).clipShape(Gate.shape(now)).contentShape(Rectangle())
+    }
+}
+
+/// The frames come in one after another, like film being threaded, and leave the same way.
+struct Threaded: ViewModifier { let on: Bool, order: Int; func body(content: Content) -> some View { content.padding(.leading, Strip.left).offset(x: on ? 0 : -Strip.wide - 30).animation(Motion.rise(on, order), value: on) } }
+
+/// One frame of the strip. Its picture never changes size: opening only shows more of it, and leaning with the pointer looks a little to the side.
+struct Gate: View {
+    let name: String, link: String?, visit: Visit?, on: Bool, now: Bool, tall: CGFloat, full: CGFloat, lean: CGFloat, play: (Visit, Double) -> Void; @StateObject private var box = ImageBox()
+    static func shape(_ now: Bool) -> UnevenRoundedRectangle { let r: CGFloat = 14, far: CGFloat = now ? 0 : 14; return UnevenRoundedRectangle(topLeadingRadius: r, bottomLeadingRadius: r, bottomTrailingRadius: far, topTrailingRadius: far, style: .continuous) }
+    var body: some View {
+        let most = Strip.wide - Strip.left, wide = most - (now ? 0 : Strip.tuck), art = max(most + 40, full * 16 / 9), slack = (art - most) / 2
+        ZStack(alignment: .bottomLeading) {
+            Color(white: 0.13)
+            ZStack { if let i = box.image { Image(decorative: i, scale: 2).resizable().scaledToFill().frame(width: art, height: full).clipped().id(ObjectIdentifier(i)).transition(.asymmetric(insertion: .offset(y: full), removal: .offset(y: -full))) } }   // a new picture pushes the old one on
+                .frame(width: art, height: full).offset(x: -lean * min(40, slack)).frame(width: most, height: full).frame(width: wide, height: tall).clipped().animation(Motion.travel, value: box.image.map(ObjectIdentifier.init))
+            Color.black.opacity(on || now ? 0 : 0.34)
+            LinearGradient(colors: [.clear, .black.opacity(0.72)], startPoint: .top, endPoint: .bottom).frame(height: 96)
+            VStack(alignment: .leading, spacing: on ? 3 : 0) {
+                Text(name).font(.system(size: 26, weight: .bold)).fixedSize().scaleEffect(on ? 1 : 0.6, anchor: .bottomLeading)
+                if let v = visit { HStack(spacing: 6) { Text(v.title.name).lineLimit(1); if !v.done { Text(clock(v.at)).monospacedDigit().fixedSize().opacity(0.75) } }.font(.system(size: 13, weight: .medium)).frame(width: wide - 78, alignment: .leading).frame(height: on ? 18 : 0, alignment: .bottom).clipped() }
+            }.padding(.leading, 14).padding(.bottom, on ? 14 : 11).shadow(color: .black.opacity(0.45), radius: 6)
+            if let v = visit, !v.done {
+                Image(systemName: "play.fill").font(.system(size: 17)).foregroundStyle(.black).frame(width: 40, height: 40).background(.white, in: Circle()).frame(width: wide - 14, height: 54, alignment: .topTrailing).offset(y: on ? 0 : 64)
+                Rectangle().fill(.white).frame(width: wide * v.share, height: 3)   // how far the film got
+            }
+        }.frame(width: wide, height: max(1, tall), alignment: .bottomLeading).clipShape(Self.shape(now))
+            .task(id: link) { try? await Task.sleep(for: .milliseconds(box.image == nil ? 0 : 260)); guard !Task.isCancelled else { return }; await box.load(link, 640, clear: false); if box.image == nil, let v = visit { await box.load(v.episode?.thumbnail ?? v.title.background, 640, clear: false) } }
+    }
+}
+
+/// The two plain buttons beside the window's own. The first one travels with the strip.
+struct Head: View {
+    @ObservedObject var b: Browser; let gone: Bool; @FocusState private var typing: Bool
+    var body: some View {
+        let shown = b.shown, film = b.open != nil && b.place != .settings, back = b.open != nil || b.zoom < 0.4 && b.mode == "wall" && b.place == .home && !b.searching || !shown && b.place != .home, start: CGFloat = b.full ? 12 : 86, field = b.searching && !shown && b.open == nil
+        ZStack(alignment: .topLeading) {
+            LinearGradient(colors: [.black.opacity(0.5), .black.opacity(0.3), .clear], startPoint: .top, endPoint: .bottom).frame(height: 100).offset(y: shown && !film ? -110 : 0).allowsHitTesting(false)   // keeps the buttons readable on bright pictures
+            Button { b.toggleStrip() } label: { Mark(on: shown).frame(width: 36, height: 36).contentShape(Rectangle()) }.buttonStyle(Press()).help(shown ? "Hide Sidebar (⌃⌘S)" : "Show Sidebar (⌃⌘S)").accessibilityLabel(shown ? "Hide Sidebar" : "Show Sidebar").offset(x: shown ? Strip.wide - Strip.tuck - 36 : start, y: 8)
+            Button { b.back() } label: { Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold)).frame(width: 36, height: 36).contentShape(Rectangle()) }.buttonStyle(Press()).help("Back (Esc)").offset(x: shown ? Strip.wide + 12 : start + 38, y: back ? 8 : -50).allowsHitTesting(back).accessibilityHidden(!back)
+            // while the strip is away, what you search for is typed up here
+            HStack(spacing: 9) { Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .semibold)); TextField("Search", text: $b.query, prompt: Text("Search").foregroundStyle(.white.opacity(0.5))).textFieldStyle(.plain).focused($typing).disabled(!field).font(.system(size: 15, weight: .semibold)) }
+                .padding(.horizontal, 13).frame(width: 300, height: Strip.bar).background(Color(white: 0.2), in: RoundedRectangle(cornerRadius: 14, style: .continuous)).offset(x: start + 48, y: field ? 8 : -60).animation(Motion.travel, value: field).allowsHitTesting(field).accessibilityHidden(!field)
+                .onChange(of: field) { _, on in Task { @MainActor in try? await Task.sleep(for: .milliseconds(60)); typing = on } }
+        }.shadow(color: .black.opacity(0.35), radius: 4).foregroundStyle(.white).frame(maxWidth: .infinity, alignment: .topLeading).offset(y: gone ? -120 : 0).animation(Motion.rise(shown, 1), value: shown).animation(Motion.travel, value: back).animation(Motion.travel, value: gone)
+    }
+}
+
+/// A window with a strip of frames in it. The frames slide in and out as the real one does.
+struct Mark: View {
+    let on: Bool
+    var body: some View {
+        ZStack(alignment: .leading) { VStack(spacing: 1.5) { ForEach(0..<3, id: \.self) { _ in RoundedRectangle(cornerRadius: 1).frame(width: 4.5) } }.padding(.vertical, 2.5).padding(.leading, 2.5).offset(x: on ? 0 : -3.5) }
+            .frame(width: 19, height: 15, alignment: .leading).clipShape(RoundedRectangle(cornerRadius: 4, style: .continuous)).overlay { RoundedRectangle(cornerRadius: 4, style: .continuous).strokeBorder(lineWidth: 1.5) }
+    }
+}

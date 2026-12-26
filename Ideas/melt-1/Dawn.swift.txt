@@ -1,0 +1,92 @@
+import AVFoundation
+import SwiftUI
+
+/// A real spring: it keeps its speed when its goal changes, so nothing ever starts or stops with a jolt.
+struct Coil { var x: Float = 0, v: Float = 0
+    mutating func pull(_ to: Float, _ response: Float, _ damping: Float, _ dt: Float) { let w = 2 * Float.pi / max(0.08, response), h = dt / 4; for _ in 0..<4 { v += (w * w * (to - x) - 2 * damping * w * v) * h; x += v * h } } }
+
+/// When the film has to travel somewhere, the picture itself tells it. Everything moves along the real depth of the scene:
+///  roll: focus leaves, from the farthest thing towards you, slowly enough to watch · here: right behind it the old place becomes the new one · bloom: focus returns, from what is near into the distance · pass: the sheen, a quiet band of light that glides from the front into the depth, again and again while the film loads · deep: how long you have really waited · dawn: the film taking over, at its own brightness.
+/// When the film is ready sooner, everything only moves faster from where it is. It never makes anyone wait.
+final class Sky {
+    var on = false, at = Date.distantPast, born = Date(), came = Date.distantPast, left = Date.distantPast, hop = false; private(set) var from: Vista?, to: Vista?, over = true
+    private var roll = Coil(), here = Coil(), swap = Coil(), bloom = Coil(), deep = Coil(), dawn = Coil(), glow = Coil(), rest = Coil(), pass: Float = 0, start: Float = 0, come: Float = 0, meet: (SIMD3<Float>, SIMD3<Float>)?
+    static let long: Float = 1.9, loop: Float = 2.8   // seconds the wave takes to reach you, and one pass of the sheen
+    var gone: Date { left }
+    private func anew() { here = Coil(); swap = Coil(); bloom = Coil(); rest = Coil(); come = 0; meet = nil }
+    /// A match cut. The camera moves in on whoever the old scene is about, and the new scene begins with whoever it is about in that very place and, if both are people, at the same size. Then the camera settles.
+    /// Pictures only ever move as a whole and never so far that an edge would show.
+    private func match(_ a: Who?, _ b: Who?, _ crop: Float) -> (SIMD3<Float>, SIMD3<Float>) {
+        func at(_ w: Who?) -> SIMD2<Float> { w.map { SIMD2($0.at.x, ($0.at.y - crop) / (1 - 2 * crop)) } ?? SIMD2(0.5, 0.45) }
+        var sa: Float = 1.10, sb: Float = 1.14; if let a, let b, a.person, b.person { let r = min(2.2, max(0.45, a.size / b.size)); sb = sa * r; if sb < 1.10 { sa = min(1.34, 1.10 / r); sb = 1.10 }; sb = min(1.42, sb) }
+        let p = at(a), q = at(b), far = max(abs(p.x - q.x), abs(p.y - q.y)); if a != nil, b != nil { sb = min(1.42, max(sb, 1 + far * 1.1)) }
+        func hold(_ v: SIMD2<Float>, _ s: Float) -> SIMD2<Float> { let m = (s - 1) / 2; return SIMD2(min(m, max(-m, v.x)), min(m, max(-m, v.y))) }
+        let half = SIMD2<Float>(0.5, 0.5); var goal = (p + q) / 2; for _ in 0..<4 { let ta = hold(goal - half - (p - half) * sa, sa), tb = hold(goal - half - (q - half) * sb, sb); goal = ((p - half) * sa + ta + (q - half) * sb + tb) / 2 + half }
+        let ta = hold(goal - half - (p - half) * sa, sa), tb = hold(goal - half - (q - half) * sb, sb); return (SIMD3(sa, ta.x, ta.y), SIMD3(sb, tb.x, tb.y))
+    }
+    func turn(_ x: Bool, _ now: Date = Date(), way w: Float = 1) { guard x != on else { return }; on = x
+        if x { if over { anew(); roll = Coil(); deep = Coil(); glow = Coil(); pass = 0; start = 0; born = now; to = nil; from = nil; at = now } else { start = roll.x }; came = now; dawn = Coil(); over = false } else { left = now } }
+    /// A sharper picture of the same place takes over without a seam, because both are still out of focus. Another place starts anew.
+    func see(from a: Vista?, to v: Vista?, _ now: Date = Date()) { if from == nil || roll.x < 0.03 { from = a ?? from }; guard v !== to else { return }; if v == nil { if let o = to, here.x > 0.5 { from = o; roll = Coil(); roll.x = 1 - min(1, max(0, bloom.x)); start = roll.x }; anew() }; to = v }
+    /// Once everything is sharp, the film itself is drawn.
+    var settled: Bool { !on && bloom.x > 0.97 && here.x > 0.97 }
+    /// The new scene comes in as calmly as the old one left, in its own time: `long` seconds from the distance to what is nearest. It sets off when the wave of focus is far enough ahead.
+    private func arrive(_ long: Float, _ dt: Float) {
+        if hop { return here.pull(1.04, on ? 0.32 : 0.14, 1, dt) }; if roll.x > 0.42 { come = min(1, come + dt / long) }; here.pull(1.02 * (0.7 * come + 0.3 * come * come * (3 - 2 * come)), 0.2, 1, dt)
+    }
+    func step(_ now: Date, _ fill: Double, film: Bool = true, slow: Bool = false, crop: Float = 0, still: Bool = false) -> Beam {   // film: its own frames can be drawn by now
+        let dt = Float(min(0.05, max(0, now.timeIntervalSince(at)))), waited = Float(now.timeIntervalSince(came)); at = now
+        if on {
+            let t = min(1, waited / Self.long), e = 0.55 * t + 0.45 * t * t * (3 - 2 * t); roll.pull(hop ? 1 : start + (1 - start) * e, hop ? 0.35 : 0.16, 1, dt); deep.pull((1 - exp(-max(0, waited - 0.4) / 1.6)) * (hop ? 0.4 : 1), 0.8, 1, dt)
+            if let to, hop || here.x > 0 || to.exact || waited > 2.4 { arrive(1.7, dt); if here.x > 0.7 { bloom.pull(to.exact ? 0.24 : 0, 1.4, 1, dt) } }
+        } else {
+            let s = Float(now.timeIntervalSince(left)); roll.pull(1.02, hop ? 0.14 : 0.42, 1, dt); deep.pull(0, 0.9, 1, dt)
+            if let to { arrive(1.25, dt); if to.exact { let go = hop || here.x > 0.6 && !slow; bloom.pull(go ? 1.02 : max(0.2 * min(1, max(0, here.x)), bloom.x), hop ? 0.14 : 1.7, 1, dt) } }
+            let locked = to == nil || !to!.exact || (bloom.x > 0.985 && here.x > 0.985 && (rest.x > 0.995 || hop || still)); if film && (locked || s > (hop ? 0.12 : 3.8)) || s > 4.4 { dawn.pull(1.06, hop ? 0.2 : 0.3, 1, dt); if dawn.x >= 1 { over = true } }
+        }
+        if here.x > 0.85 { swap.pull(1, hop ? 0.14 : 0.9, 1, dt) }; if here.x > 0.55 { rest.pull(1.004, on ? 2.6 : 1.7, 1, dt) }
+        if !hop, !still { let m = match(from?.who, to?.who, crop); if let n = meet { let k = here.x > 0.02 ? 0 : 1 - exp(-dt / 0.25); meet = (n.0 + (m.0 - n.0) * k, n.1 + (m.1 - n.1) * k) } else if from != nil || to != nil { meet = m } }   // until the new scene shows, the aim can still follow what is found
+        let next = pass + dt / Self.loop, end = !on && Int(next) > Int(pass); if !end { pass = next }; glow.pull(hop || end ? 0 : 1, 0.3, 1, dt)   // a pass that has begun is finished, also when the film is there
+        var b = Beam(); b.pass = pass.truncatingRemainder(dividingBy: 1); b.glow = min(1, max(0, glow.x)); b.time = Float(now.timeIntervalSince(born)); b.had = from == nil ? 0 : 1; b.here = to == nil ? 0 : min(1, max(0, here.x)); b.openA = min(1, max(0, roll.x)); b.openB = min(1, max(0, bloom.x)); b.swap = 1 - min(1, max(0, swap.x)); b.deep = min(1, max(0, deep.x)); b.dawn = min(1, dawn.x)
+        if let m = meet, !hop, !still { let one = SIMD3<Float>(1, 0, 0), t = min(1, max(0, roll.x)), go = t * t * (3 - 2 * t), left = max(0, 1 - rest.x), a = one + (m.0 - one) * go, c = one + (m.1 - one) * left; b.camA = SIMD4(a.x, a.y, a.z, 0); b.camB = SIMD4(c.x, c.y, c.z, 0) }; return b
+    }
+    func clear() { from = nil; to = nil; over = true; on = false }
+    /// The picture exactly as the film shows it, for measuring that both have the same brightness.
+    static var still: Beam { var b = Beam(); b.here = 1; b.openB = 1; return b }
+}
+
+struct LightView: NSViewRepresentable {
+    let net: Signal; let on: Bool, crop: Double, hdr: Bool
+    final class Pane: NSView {
+        let sky = Sky(), metal = CAMetalLayer(); weak var net: Signal?; var crop = 0.0, hdr = true, link: CADisplayLink?, shown = [false, false], cutting = false, at = CMTime.zero, seen: [(Double, Double)] = [], cost: [Double] = []; static let told = ProcessInfo.processInfo.environment["TEST_LAMP"] != nil
+        override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; metal.device = Lamp.shared.device; metal.pixelFormat = .rgba16Float; metal.colorspace = Lamp.space; metal.edrMetadata = .hdr10(minLuminance: 0.005, maxLuminance: 1000, opticalOutputScale: 203); metal.isOpaque = false; metal.framebufferOnly = true; metal.maximumDrawableCount = 2; metal.isHidden = true; layer?.addSublayer(metal) }
+        required init?(coder: NSCoder) { fatalError() }
+        override func hitTest(_ p: NSPoint) -> NSView? { nil }
+        override func layout() { super.layout(); CATransaction.begin(); CATransaction.setDisableActions(true); metal.frame = bounds; let s = min(window?.backingScaleFactor ?? 2, CGFloat(Lamp.wide) / max(bounds.width, 1)); metal.contentsScale = s; let z = CGSize(width: max(1, bounds.width * s), height: max(1, bounds.height * s)); if metal.drawableSize != z { metal.drawableSize = z }; CATransaction.commit() }
+        func set(_ on: Bool, _ wide: Bool) { if wide != hdr || metal.preferredDynamicRange != (wide ? .high : .standard) { hdr = wide; metal.preferredDynamicRange = wide ? .high : .standard }; if on, !sky.on { sky.hop = net.map { n in MainActor.assumeIsolated { n.hop } } ?? false }; sky.turn(on, way: net.map { n in MainActor.assumeIsolated { n.way } } ?? 1); if on, link == nil { layout(); let l = displayLink(target: self, selector: #selector(tick)); l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60); l.add(to: .main, forMode: .common); link = l } }
+        override func viewDidMoveToWindow() { if window == nil { rest() } }
+        private func rest() { if Self.told, let a = seen.first { print("shown speed, every 0.1 s: " + stride(from: 0.0, to: (seen.last!.0 - a.0), by: 0.1).map { t in let x = seen.last { $0.0 - a.0 <= t }!, y = seen.last { $0.0 - a.0 <= t + 0.1 }!; return String(format: "%.0f", (y.1 - x.1) * 1000) }.joined(separator: " ") + String(format: " (100 is normal), first picture at %.2f s", a.1)); seen = []; Depth.shared.tell(); let t = cost.sorted(); cost = []; if !t.isEmpty { print(String(format: "light: %d frames, usually %.1f ms, nearly all under %.1f ms, slowest %.1f ms", t.count, t[t.count / 2], t[t.count * 95 / 100], t.last!)) } }; link?.invalidate(); link = nil; metal.isHidden = true; sky.clear(); shown = [false, false]; Lamp.shared.rest(); if let net { MainActor.assumeIsolated { net.left = nil; net.ahead = nil; net.ease(); net.lit = false } } }   // the pictures are large, so they never stay
+        @objc func tick() { MainActor.assumeIsolated {
+            guard let net, bounds.width > 1 else { return }; var b: Beam, from: Vista?, to: Vista?; let s0 = sky.on ? 0 : Date().timeIntervalSince(sky.gone)
+            if let p = net.pin { b = Sky.still; b.veil = net.veil; to = p } else { sky.see(from: net.left, to: net.ahead); b = sky.step(Date(), net.fill, film: shown[1] || net.live == nil || to?.exact != true && s0 > 0.4, slow: net.slow, crop: Float(crop), still: Motion.calm); if sky.over { return rest() }; from = sky.from; to = sky.to }; if !sky.on, from == nil && to == nil { return rest() }
+            guard from != nil || to != nil, Lamp.shared.scene != nil, let d = metal.nextDrawable(), let c = Lamp.shared.queue.makeCommandBuffer() else { return }
+            // Both ends of the journey are the running film itself, taken for the very moment this frame is shown
+            net.lit = true; var live: [MTLTexture?] = [nil, nil]; do { let k = net.pin != nil ? 1 : !sky.on ? (to?.exact == true ? 1 : -1) : net.running && from != nil ? 0 : -1
+                if k >= 0, let o = net.live, let l = link { let t = net.clock.map { CMTime(seconds: $0() + max(0, l.targetTimestamp - CACurrentMediaTime()) * 0.5, preferredTimescale: 60000) } ?? o.itemTime(forHostTime: l.targetTimestamp); if !shown[k] || o.hasNewPixelBuffer(forItemTime: t), let p = o.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: &at) { if Self.told, k == 1 { seen.append((CACurrentMediaTime(), at.seconds)) }; shown[k] = Lamp.shared.film(p, k, in: c) != nil
+                    if net.pin == nil, !cutting, !sky.settled, let v = k == 0 ? from : to { cutting = true; var s = v.scale; DispatchQueue.global(qos: .userInteractive).async { [weak self] in let d = Lamp.shared.depth(p, &s); DispatchQueue.main.async { self?.cutting = false; if let d { v.depth = d; v.scale = s } } } } } }   // depth for the frame that is on screen now
+                if sky.on, k != 1 { shown[1] = false }; live = [0, 1].map { shown[$0] ? Lamp.shared.last($0) : nil } }
+            b.whole = net.pin != nil && net.veil == 0 ? 0 : live[1] != nil && (net.pin != nil || !sky.on) ? 2 : sky.on && from?.exact == true ? 1 : 0; b.own = net.pin != nil || sky.settled ? 1 : 0
+            b.size = SIMD2(Float(metal.drawableSize.width), Float(metal.drawableSize.height)); let k = metal.contentsScale, a = net.aspect, hug = abs(bounds.width / bounds.height / a - 1) < 0.005, w = hug ? bounds.width : min(bounds.width, bounds.height * a), h = hug ? bounds.height : w / a
+            b.frame = SIMD4(Float((bounds.midX - w / 2) * k), Float((bounds.midY - h / 2) * k), Float(w * k), Float(h * k)); b.aspect = Float(a); b.crop = Float(crop); b.calm = Motion.calm ? 1 : 0
+            b.room = hdr && net.pin == nil ? Float(min(1.6, max(0, (window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1) - 1))) : 0
+            Lamp.shared.draw(d.texture, b, from: from, to: to, live: live, in: c); c.present(d); if Self.told { c.addCompletedHandler { b in let t = (b.gpuEndTime - b.gpuStartTime) * 1000; DispatchQueue.main.async { [weak self] in self?.cost.append(t) } } }; c.commit(); if metal.isHidden { metal.isHidden = false }
+        } }
+    }
+    func makeNSView(context: Context) -> Pane { let v = Pane(); v.net = net; return v }
+    func updateNSView(_ v: Pane, context: Context) { v.net = net; v.crop = crop; v.set(on, hdr) }
+}
+
+struct Dawn: View {
+    @ObservedObject var net: Signal; let crop: Double, hdr: Bool
+    var body: some View { LightView(net: net, on: net.waiting || net.travelling || net.recall, crop: crop, hdr: hdr).allowsHitTesting(false).accessibilityElement().accessibilityLabel(net.waiting || net.travelling || net.recall ? "Loading" : "") }
+}

@@ -1,0 +1,148 @@
+import SwiftUI
+import CoreImage
+
+/// One picture, seen through one lens. It is out of focus until there is something to look at. To show another place the lens lets go of the first, the picture changes while it is nothing but light, and then the focus comes back.
+final class Focus: ObservableObject {
+    struct Shot { let key: String, sharp: CGImage, deep: CGImage }
+    @Published private(set) var shot: Shot?
+    @Published private(set) var near = false       // in focus
+    @Published private(set) var way: CGFloat = 1   // where the next one comes from
+    private var turn: Task<Void, Never>?, want = ""
+    /// Shows the first of these pictures that exists.
+    @MainActor func look(_ links: [String?], px: Int = 960, near on: Bool = true, way w: CGFloat = 1, after ms: Int = 0) {
+        let all = links.compactMap { $0 }.filter { !$0.isEmpty }, key = all.joined(separator: "|") + (on ? "+" : "-"); guard key != want else { return }; want = key; turn?.cancel()
+        turn = Task { @MainActor in
+            if ms > 0 { try? await Task.sleep(for: .milliseconds(ms)); guard !Task.isCancelled else { return } }
+            guard let first = all.first else { withAnimation(Motion.blur) { near = false }; return }
+            if shot?.key != first {
+                let began = Date(); if near { withAnimation(Motion.blur) { near = false } }
+                var s: CGImage?; for l in all { s = await Images.shared.load(l, px); if s != nil { break } }; guard !Task.isCancelled, let s, let d = await Soft.deep(s, first), !Task.isCancelled else { return }
+                let left = 170 + Int(began.timeIntervalSinceNow * 1000); if shot != nil, left > 0 { try? await Task.sleep(for: .milliseconds(left)) }; guard !Task.isCancelled else { return }
+                way = w; withAnimation(shot == nil ? nil : Motion.travel) { shot = Shot(key: first, sharp: s, deep: d) }; try? await Task.sleep(for: .milliseconds(30)); guard !Task.isCancelled else { return }
+            }
+            withAnimation(Motion.focus) { near = on } }
+    }
+}
+
+/// The picture far out of focus, as a real lens draws it: in linear light, so lamps open into discs. Made once for each picture, small, and away from the main thread.
+enum Soft {
+    private static let kept: NSCache<NSString, CGImage> = { let c = NSCache<NSString, CGImage>(); c.countLimit = 24; return c }(), ci = CIContext(options: [.cacheIntermediates: false])
+    static func deep(_ i: CGImage, _ key: String) async -> CGImage? {
+        if let k = kept.object(forKey: key as NSString) { return k }
+        let out = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+            let w: CGFloat = 360, p = CIImage(cgImage: i), z = p.transformed(by: CGAffineTransform(scaleX: w / p.extent.width, y: w / p.extent.width)), r = z.extent.integral
+            let far = z.clampedToExtent().applyingFilter("CIBokehBlur", parameters: [kCIInputRadiusKey: 26, "inputRingAmount": 0.25, "inputRingSize": 0.12, "inputSoftness": 0.9]).applyingFilter("CIColorControls", parameters: [kCIInputSaturationKey: 1.25])
+            return ci.createCGImage(far, from: r) }.value
+        if let out { kept.setObject(out, forKey: key as NSString) }; return out
+    }
+}
+extension Motion {
+    static let blur: Animation? = calm ? nil : .timingCurve(0.4, 0, 0.7, 1, duration: 0.17)     // the lens lets go
+    static let focus: Animation? = calm ? nil : .spring(response: 0.62, dampingFraction: 0.94)  // and finds its place, without hunting
+}
+
+/// The lens laid out in a space: light everywhere, and the picture itself where the focus is, without an edge of its own.
+struct Seen<M: View>: View {
+    @ObservedObject var f: Focus; let size: CGSize, picture: CGSize, at: CGPoint; @ViewBuilder let mask: M
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            ZStack { if let s = f.shot { Image(decorative: s.deep, scale: 1).resizable().interpolation(.high).scaledToFill().frame(width: size.width, height: size.height).clipped().id(s.key).transition(.asymmetric(insertion: .offset(y: f.way * size.height), removal: .offset(y: -f.way * size.height))) } }.frame(width: size.width, height: size.height)
+            if let s = f.shot { Image(decorative: s.sharp, scale: 2).resizable().scaledToFill().frame(width: picture.width, height: picture.height).clipped().blur(radius: f.near ? 0 : 34).mask { mask }.scaleEffect(f.near ? 1 : 1.04).offset(x: at.x, y: at.y).opacity(f.near ? 1 : 0).id(s.key).transition(.identity) }
+        }.frame(width: size.width, height: size.height, alignment: .topLeading).allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
+/// Where the pointer is. Kept apart, so that only what is under it redraws.
+final class Hand: ObservableObject {
+    @Published var on = false
+    @Published var over: Int?
+    private var wait: Task<Void, Never>?, been = false
+    /// Resting at the window's left edge brings a hidden sidebar out over the page. It goes again once the pointer has been on it and left.
+    @MainActor func edge(_ p: CGPoint?, _ b: Browser) {
+        func soon(_ ms: Int, _ on: Bool) { guard wait == nil else { return }; wait = Task { @MainActor [weak self] in try? await Task.sleep(for: .milliseconds(ms)); guard !Task.isCancelled else { return }; self?.wait = nil; self?.been = false; b.glance(on) } }
+        func calm() { wait?.cancel(); wait = nil }
+        guard b.peek else { been = false; if let p, p.x < 5, p.y > 60, !b.shown { soon(90, true) } else { calm() }; return }
+        if let p, p.x < Sidebar.wide { been = true; calm() } else if p == nil { soon(600, false) } else if been { soon(220, false) }
+    }
+}
+
+/// The sidebar: one floating panel, a plain list, and a single picture behind it. At rest the scene you left stands in focus at its foot and melts into light above. Pointing at a place pulls the focus there.
+struct Sidebar: View {
+    @ObservedObject var b: Browser; @ObservedObject var d: Diary; let high: CGFloat, play: (Visit, Double) -> Void
+    @ObservedObject private var hand = Sidebar.hand; @StateObject private var f = Focus(); @FocusState private var typing: Bool
+    static let hand = Hand(), wide: CGFloat = 256, inset: CGFloat = 10, panel: CGFloat = 238, bar: CGFloat = 34, line: CGFloat = 36, top: CGFloat = 106
+    static let kinds = [("Popular Films", "Films", "film"), ("Popular Series", "Series", "tv"), ("Top Rated Films", "Top Films", "star"), ("Top Rated Series", "Top Series", "sparkles.tv")]
+    private static let all = kinds.map { ($0.1, $0.2) } + [("History", "clock"), ("Settings", "gearshape")]
+    static func y(_ i: Int) -> CGFloat { top + CGFloat(i) * line + (i >= kinds.count ? 16 : 0) }
+    private var here: Int? { if b.place == .settings { return 5 }; if b.place == .history { return 4 }; guard !b.searching, !b.rows.isEmpty else { return nil }; let id = b.rows[b.mode == "shelf" ? min(b.page, b.rows.count - 1) : b.kind(b.row)].id; return Self.kinds.firstIndex { $0.0 == id } }
+    private var left: Visit? { d.visits.first { !$0.done } }
+    var body: some View {
+        let tall = high - 2 * Self.inset, shape = RoundedRectangle(cornerRadius: 20, style: .continuous), here = here, over = hand.over, shown = b.shown, foot = over == nil && left != nil, pic = CGSize(width: 400, height: 250)
+        ZStack(alignment: .topLeading) {
+            Color(white: 0.1)
+            Seen(f: f, size: CGSize(width: Self.panel, height: tall), picture: pic, at: CGPoint(x: (Self.panel - pic.width) / 2, y: over.map { min(tall - pic.height, max(0, Self.y($0) + Self.line / 2 - pic.height / 2)) } ?? tall - pic.height)) {
+                LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.42), .init(color: .black, location: foot ? 1 : 0.58), .init(color: foot ? .black : .clear, location: 1)], startPoint: .top, endPoint: .bottom) }.animation(nil, value: over)   // it moves while there is only light
+            Color.black.opacity(0.34)
+            LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black.opacity(0.7), location: 1)], startPoint: .top, endPoint: .bottom).frame(height: 190).frame(maxHeight: .infinity, alignment: .bottom)
+            search.offset(x: 10, y: 54)
+            RoundedRectangle(cornerRadius: 10, style: .continuous).fill(.white.opacity(0.2)).frame(width: Self.panel - 20, height: Self.line).offset(x: 10, y: Self.y(here ?? 0)).scaleEffect(x: here == nil ? 0.001 : 1, anchor: .leading).animation(Motion.travel, value: here)
+            ForEach(Self.all.indices, id: \.self) { i in row(i, now: here == i, over: over == i).offset(x: 10, y: Self.y(i)) }
+            if let v = left { rest(v).frame(maxHeight: .infinity, alignment: .bottom) }
+        }.frame(width: Self.panel, height: tall).clipShape(shape)
+            .overlay { shape.strokeBorder(LinearGradient(colors: [.white.opacity(0.26), .white.opacity(0.07)], startPoint: .top, endPoint: .bottom), lineWidth: 1) }
+            .shadow(color: .black.opacity(b.peek ? 0.6 : 0.3), radius: b.peek ? 34 : 14, y: 4).padding(Self.inset)
+            .offset(x: shown ? 0 : -Self.wide - 50).animation(shown ? Motion.rise : Motion.sink, value: shown)
+            .foregroundStyle(.white).environment(\.colorScheme, .dark).allowsHitTesting(shown).accessibilityHidden(!shown)
+            .onHover { if !$0 { hand.over = nil } }
+            .onChange(of: target, initial: true) { old, new in f.look(new.links, near: new.near, way: new.at >= old.at ? 1 : -1, after: old.links.isEmpty ? 0 : 70) }
+    }
+    /// What the lens looks at: the place under the pointer, or else the scene you left.
+    private struct Target: Equatable { let at: Int, links: [String?], near: Bool }
+    private var target: Target {
+        if let i = hand.over { if i < Self.kinds.count { return Target(at: i, links: [film(i)], near: true) }; if i == 4 { return Target(at: 4, links: d.visits.first.map(scene) ?? [], near: true) } }
+        if let v = left { return Target(at: 9, links: scene(v), near: hand.over == nil) }; return Target(at: 9, links: [here.flatMap { $0 < Self.kinds.count ? film($0) : nil } ?? film(0)], near: false)
+    }
+    private func scene(_ v: Visit) -> [String?] { [Diary.scene(v), v.episode?.thumbnail, v.title.background] }
+    /// The film last in hand in that section.
+    private func film(_ i: Int) -> String? { guard let r = b.rows.firstIndex(where: { $0.id == Self.kinds[i].0 }) else { return nil }; let t = b.rows[r].titles; return t[b.wrap(b.cols[r], t.count)].background }
+    private func go(_ i: Int) { i < Self.kinds.count ? b.visit(Self.kinds[i].0) : b.turn(to: i == 4 ? .history : .settings) }
+    private func row(_ i: Int, now: Bool, over: Bool) -> some View {
+        Button { go(i) } label: { HStack(spacing: 10) { Image(systemName: Self.all[i].1).font(.system(size: 15, weight: .medium)).symbolVariant(now ? .fill : .none).frame(width: 24); Text(Self.all[i].0).font(.system(size: 15, weight: now ? .semibold : .medium)); Spacer(minLength: 0) }
+            .shadow(color: .black.opacity(0.5), radius: 5).foregroundStyle(.white.opacity(now || over ? 1 : 0.82)).padding(.horizontal, 9).frame(width: Self.panel - 20, height: Self.line).contentShape(Rectangle()) }
+            .buttonStyle(Press(deep: 0.97)).onHover { if $0 { hand.over = i } }.accessibilityAddTraits(now ? .isSelected : [])
+    }
+    private var search: some View {
+        HStack(spacing: 8) { Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .medium)).opacity(0.8)
+            TextField("Search", text: $b.query, prompt: Text("Search").foregroundStyle(.white.opacity(0.65))).textFieldStyle(.plain).font(.system(size: 15, weight: .medium)).focused($typing).disabled(!b.searching || !b.shown).allowsHitTesting(b.searching)
+                .onChange(of: b.query) { b.queryChanged() }.onChange(of: b.searching && b.shown) { _, on in Task { @MainActor in try? await Task.sleep(for: .milliseconds(60)); typing = on } }
+        }.padding(.horizontal, 12).frame(width: Self.panel - 20, height: Self.bar).background(.white.opacity(b.searching ? 0.22 : 0.12), in: Capsule()).contentShape(Capsule()).onTapGesture { if !b.searching || b.open != nil { b.toggleSearch() } }.help("Search (⌘K)")
+    }
+    /// The scene you left, and the way back into it.
+    private func rest(_ v: Visit) -> some View {
+        Button { play(v, v.at) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                HStack(spacing: 6) { Image(systemName: "play.fill").font(.system(size: 11)); Text("Continue").font(.system(size: 13, weight: .semibold)) }.padding(.bottom, 1)
+                Text(v.title.name).font(.system(size: 17, weight: .bold)).lineLimit(2)
+                Text((v.episode.map { "S\($0.season ?? 0) E\($0.index)  ·  " } ?? "") + "\(Past.words(v.long - v.at)) left").font(.system(size: 13, weight: .medium)).foregroundStyle(.white.opacity(0.75))
+                ZStack(alignment: .leading) { Capsule().fill(.white.opacity(0.28)); Capsule().fill(.white).frame(width: max(4, (Self.panel - 36) * v.share)) }.frame(width: Self.panel - 36, height: 4).padding(.top, 7)
+            }.multilineTextAlignment(.leading).shadow(color: .black.opacity(0.55), radius: 7).padding(.horizontal, 18).padding(.bottom, 20).padding(.top, 60).frame(width: Self.panel, alignment: .leading).contentShape(Rectangle())
+        }.buttonStyle(Press(deep: 0.98)).contextMenu { Button("Play from the Beginning") { play(v, 0) }; Button("Remove from History") { d.remove(v) } }.accessibilityLabel("Continue \(v.title.name) \(v.name)")
+    }
+}
+
+/// The two plain buttons beside the window's own. The first one travels with the sidebar.
+struct Head: View {
+    @ObservedObject var b: Browser; let gone: Bool; @FocusState private var typing: Bool
+    var body: some View {
+        let shown = b.shown, film = b.open != nil && b.place != .settings, back = b.open != nil || b.zoom < 0.4 && b.mode == "wall" && b.place == .home && !b.searching || !shown && b.place != .home, start: CGFloat = b.full ? 12 : 86, field = b.searching && !shown && b.open == nil
+        ZStack(alignment: .topLeading) {
+            LinearGradient(colors: [.black.opacity(0.5), .black.opacity(0.3), .clear], startPoint: .top, endPoint: .bottom).frame(height: 100).offset(y: shown ? -110 : 0).allowsHitTesting(false)   // keeps the buttons readable on bright pictures
+            Button { b.toggleStrip() } label: { Image(systemName: "sidebar.leading").font(.system(size: 16, weight: .medium)).frame(width: 36, height: 36).contentShape(Rectangle()) }.buttonStyle(Press()).help(shown ? "Hide Sidebar (⌃⌘S)" : "Show Sidebar (⌃⌘S)").accessibilityLabel(shown ? "Hide Sidebar" : "Show Sidebar").offset(x: shown ? Sidebar.inset + Sidebar.panel - 46 : start, y: shown ? 13 : 8)
+            Button { b.back() } label: { Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold)).frame(width: 36, height: 36).contentShape(Rectangle()) }.buttonStyle(Press()).help("Back (Esc)").offset(x: shown ? Sidebar.wide + 6 : start + 38, y: back ? shown ? 13 : 8 : -50).allowsHitTesting(back).accessibilityHidden(!back)
+            // while the sidebar is away, what you search for is typed up here
+            HStack(spacing: 8) { Image(systemName: "magnifyingglass").font(.system(size: 14, weight: .medium)).opacity(0.8); TextField("Search", text: $b.query, prompt: Text("Search").foregroundStyle(.white.opacity(0.65))).textFieldStyle(.plain).font(.system(size: 15, weight: .medium)).focused($typing).disabled(!field) }
+                .padding(.horizontal, 12).frame(width: 300, height: Sidebar.bar).background(Color(white: 0.2), in: Capsule()).offset(x: start + 48, y: field ? 9 : -60).animation(Motion.travel, value: field).allowsHitTesting(field).accessibilityHidden(!field)
+                .onChange(of: field) { _, on in Task { @MainActor in try? await Task.sleep(for: .milliseconds(60)); typing = on } }
+        }.shadow(color: .black.opacity(film || !shown ? 0.35 : 0), radius: 4).foregroundStyle(.white).frame(maxWidth: .infinity, alignment: .topLeading).offset(y: gone ? -120 : 0).animation(shown ? Motion.rise : Motion.sink, value: shown).animation(Motion.travel, value: back).animation(Motion.travel, value: gone)
+    }
+}

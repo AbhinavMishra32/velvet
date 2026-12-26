@@ -1,0 +1,144 @@
+import AVFoundation
+
+/// Takes the sound out of the film's own pieces, also while they are still arriving. macOS decodes it, nothing is written anywhere.
+final class Ear {
+    private var last = -1.0, id: UInt32 = 0, scale = 0.0, usual: UInt32 = 0, usualSize: UInt32 = 0; private let input: AVAudioFormat, made: AVAudioFormat, machine: AVAudioConverter; static let six = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, interleaved: false, channelLayout: AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_MPEG_5_1_A)!), out = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+    private struct Box { let kind: String, all, body: Range<Int> }
+    private static func u32(_ d: UnsafeRawBufferPointer, _ i: Int) -> UInt32 { i >= 0 && i + 4 <= d.count ? UInt32(d[i]) << 24 | UInt32(d[i + 1]) << 16 | UInt32(d[i + 2]) << 8 | UInt32(d[i + 3]) : 0 }
+    private static func boxes(_ d: UnsafeRawBufferPointer, _ r: Range<Int>) -> [Box] {
+        var o = r.lowerBound, l: [Box] = []
+        while o + 8 <= r.upperBound { let z = Int(u32(d, o)); guard z >= 8, o + z <= r.upperBound else { break }; l.append(Box(kind: String(decoding: [d[o + 4], d[o + 5], d[o + 6], d[o + 7]], as: UTF8.self), all: o..<(o + z), body: (o + 8)..<(o + z))); o += z }
+        return l
+    }
+    init?(_ head: Data) {
+        var found: (UInt32, Double, CMAudioFormatDescription)?, durations: [UInt32: (UInt32, UInt32)] = [:]
+        head.withUnsafeBytes { d in
+            guard let moov = Self.boxes(d, 0..<d.count).first(where: { $0.kind == "moov" }) else { return }
+            for b in Self.boxes(d, moov.body) {
+                if b.kind == "mvex" { for x in Self.boxes(d, b.body) where x.kind == "trex" { let o = x.body.lowerBound; durations[Self.u32(d, o + 4)] = (Self.u32(d, o + 12), Self.u32(d, o + 16)) } }
+                guard b.kind == "trak" else { continue }; let parts = Self.boxes(d, b.body); guard let k = parts.first(where: { $0.kind == "tkhd" }), let m = parts.first(where: { $0.kind == "mdia" }) else { continue }
+                let inner = Self.boxes(d, m.body); guard let h = inner.first(where: { $0.kind == "hdlr" }), Self.u32(d, h.body.lowerBound + 8) == 0x736F756E, let t = inner.first(where: { $0.kind == "mdhd" }), let f = inner.first(where: { $0.kind == "minf" }) else { continue }
+                guard let table = Self.boxes(d, f.body).first(where: { $0.kind == "stbl" }), let s = Self.boxes(d, table.body).first(where: { $0.kind == "stsd" }) else { continue }
+                let e = (s.body.lowerBound + 8)..<s.body.upperBound; var c: CMAudioFormatDescription?
+                guard e.count > 8, CMAudioFormatDescriptionCreateFromBigEndianSoundDescriptionData(allocator: nil, bigEndianSoundDescriptionData: d.baseAddress!.advanced(by: e.lowerBound).assumingMemoryBound(to: UInt8.self), size: Int(Self.u32(d, e.lowerBound)), flavor: .isoFamily, formatDescriptionOut: &c) == noErr, let c else { continue }
+                found = (Self.u32(d, k.body.lowerBound + (d[k.body.lowerBound] == 1 ? 20 : 12)), Double(Self.u32(d, t.body.lowerBound + (d[t.body.lowerBound] == 1 ? 20 : 12))), c); break
+            }
+        }
+        guard let (i, s, c) = found, s > 0 else { return nil }; input = AVAudioFormat(cmAudioFormatDescription: c); made = input.channelCount > 2 ? Self.six : Self.out; guard let m = AVAudioConverter(from: input, to: made) else { return nil }
+        m.downmix = true; machine = m; id = i; scale = s; usual = durations[i]?.0 ?? 0; usualSize = durations[i]?.1 ?? 0
+    }
+    /// Sound between two moments, from whole fragments. Returns the moment it begins at.
+    func hear(_ data: Data, from a: Double, to b: Double) -> (Double, AVAudioPCMBuffer)? {
+        var packets: [(Int, Int)] = [], first: Double?, step: UInt32 = 0
+        return data.withUnsafeBytes { d -> (Double, AVAudioPCMBuffer)? in
+            for m in Self.boxes(d, 0..<d.count) where m.kind == "moof" { for t in Self.boxes(d, m.body) where t.kind == "traf" {
+                let l = Self.boxes(d, t.body); guard let h = l.first(where: { $0.kind == "tfhd" }), Self.u32(d, h.body.lowerBound + 4) == id else { continue }
+                let hf = Self.u32(d, h.body.lowerBound); var o = h.body.lowerBound + 8, dur = usual, size = usualSize; if hf & 1 != 0 { o += 8 }; if hf & 2 != 0 { o += 4 }; if hf & 8 != 0 { dur = Self.u32(d, o); o += 4 }; if hf & 16 != 0 { size = Self.u32(d, o) }
+                guard let td = l.first(where: { $0.kind == "tfdt" }) else { continue }; let v1 = d[td.body.lowerBound] == 1; var now = v1 ? Double(Self.u32(d, td.body.lowerBound + 4)) * 4294967296 + Double(Self.u32(d, td.body.lowerBound + 8)) : Double(Self.u32(d, td.body.lowerBound + 4)), place = m.all.upperBound + 8
+                for r in l where r.kind == "trun" { let f = Self.u32(d, r.body.lowerBound), n = Int(Self.u32(d, r.body.lowerBound + 4)); var p = r.body.lowerBound + 8; if f & 1 != 0 { place = m.all.lowerBound + Int(Int32(bitPattern: Self.u32(d, p))); p += 4 }; if f & 4 != 0 { p += 4 }
+                    for _ in 0..<n { var dd = dur, zz = size; if f & 0x100 != 0 { dd = Self.u32(d, p); p += 4 }; if f & 0x200 != 0 { zz = Self.u32(d, p); p += 4 }; if f & 0x400 != 0 { p += 4 }; if f & 0x800 != 0 { p += 4 }
+                        let s = now / scale; if s + Double(dd) / scale > a, s < b, s > last + 0.0001, place >= 0, place + Int(zz) <= d.count, zz > 0 { if first == nil { first = s }; packets.append((place, Int(zz))); step = dd; last = s }; now += Double(dd); place += Int(zz) } }
+            } }
+            guard let first, !packets.isEmpty else { return nil }; let most = packets.map(\.1).max()!, c = AVAudioCompressedBuffer(format: input, packetCapacity: AVAudioPacketCount(packets.count), maximumPacketSize: most); var o = 0
+            for (k, p) in packets.enumerated() { memcpy(c.data.advanced(by: o), d.baseAddress!.advanced(by: p.0), p.1); c.packetDescriptions?[k] = AudioStreamPacketDescription(mStartOffset: Int64(o), mVariableFramesInPacket: 0, mDataByteSize: UInt32(p.1)); o += p.1 }
+            c.packetCount = AVAudioPacketCount(packets.count); c.byteLength = UInt32(o); let room = AVAudioFrameCount(Double(packets.count) * Double(max(step, 1)) / scale * 48000) + 8192
+            guard let pcm = AVAudioPCMBuffer(pcmFormat: made, frameCapacity: room) else { return nil }; var given = false, e: NSError?
+            machine.convert(to: pcm, error: &e) { _, s in if given { s.pointee = .noDataNow; return nil }; given = true; s.pointee = .haveData; return c }
+            return pcm.frameLength > 0 ? (first, pcm) : nil
+        }
+    }
+}
+
+/// Lifts the voices out of everything else, with the voice isolation that is part of macOS. What it gives back lines up exactly with what it was given, so taking it away from the sound leaves the rest.
+final class Voice {
+    private let engine = AVAudioEngine(), unit = AVAudioUnitEffect(audioComponentDescription: AudioComponentDescription(componentType: kAudioUnitType_Effect, componentSubType: kAudioUnitSubType_AUSoundIsolation, componentManufacturer: kAudioUnitManufacturer_Apple, componentFlags: 0, componentFlagsMask: 0)); private var waiting: [Float] = [], skip = 0; private let out: AVAudioPCMBuffer; static let step = 1024
+    init?() {
+        let f = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 1)!; guard let o = AVAudioPCMBuffer(pcmFormat: f, frameCapacity: AVAudioFrameCount(Self.step)) else { return nil }; out = o
+        guard (try? engine.enableManualRenderingMode(.offline, format: f, maximumFrameCount: AVAudioFrameCount(Self.step))) != nil else { return nil }
+        let s = AVAudioSourceNode(format: f) { [unowned self] _, _, n, b in let d = UnsafeMutableAudioBufferListPointer(b)[0].mData!.assumingMemoryBound(to: Float.self), k = min(Int(n), self.waiting.count); for i in 0..<Int(n) { d[i] = i < k ? self.waiting[i] : 0 }; self.waiting.removeFirst(k); return noErr }
+        engine.attach(s); engine.attach(unit); engine.connect(s, to: unit, format: f); engine.connect(unit, to: engine.mainMixerNode, format: f)
+        AudioUnitSetParameter(unit.audioUnit, AudioUnitParameterID(kAUSoundIsolationParam_SoundToIsolate), kAudioUnitScope_Global, 0, AudioUnitParameterValue(kAUSoundIsolationSoundType_Voice), 0); AudioUnitSetParameter(unit.audioUnit, AudioUnitParameterID(kAUSoundIsolationParam_WetDryMixPercent), kAudioUnitScope_Global, 0, 100, 0)
+        guard (try? engine.start()) != nil else { return nil }; skip = Int((unit.auAudioUnit.latency * 48000).rounded(.down))
+        waiting = [Float](repeating: 0, count: Self.step); _ = try? engine.renderOffline(AVAudioFrameCount(Self.step), to: out); unit.reset(); waiting = []   // the first time takes longest, so it happens before anybody waits for it
+    }
+    func lift(_ x: [Float]) -> [Float] {
+        waiting += x; var v: [Float] = []; v.reserveCapacity(waiting.count)
+        while waiting.count >= Self.step { guard (try? engine.renderOffline(AVAudioFrameCount(Self.step), to: out)) == .success else { break }; let n = Int(out.frameLength), k = min(skip, n); skip -= k; v.append(contentsOf: UnsafeBufferPointer(start: out.floatChannelData![0] + k, count: n - k)) }
+        return v
+    }
+}
+
+/// The film's own sound between two places. Voices are never bent: whoever is speaking in the old scene goes on in their own voice, in step with their lips, and only gets quieter. Everything around them sinks away like a tape under a hand, octave after octave, until nothing is left to hear, so nobody has to listen to a slow film while it loads. In the new scene it is the same the other way round: voices are clear from the start, and the world around them comes into focus like the picture does, muffled at first, as if behind a door that opens. If it is ready early, the two melt into each other. The picture keeps its speed.
+/// It runs exactly in step with the picture and is exactly as loud as the film, so once it is clear the film's normal sound takes over without a seam.
+final class Tape {
+    static let shared = Tape(); static let floor = 0.09, down = 1.5, up = 1.1, over = 0.25, mix = 0.9, said = 1.65, lead = 0.35; static let test = ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil
+    private let q = DispatchQueue(label: "tape", qos: .userInteractive), lock = NSLock(); private var engine: AVAudioEngine?, stopping: DispatchWorkItem?, decks: [Deck] = [], spare: Voice?; private var latency = 0.0
+    final class Deck { fileprivate var l: [Float] = [], r: [Float] = [], v: [Float] = [], voice: Voice?, start = 0.0, end = 0.0, began = -1.0, pos = 0.0, said = 0.0, set = false, over = false, freed = -1.0, fade = 0.9, a = 0.0, b = 0.0, c = 0.0, d = 0.0; fileprivate let rising: Bool, film: () -> Double, lock: NSLock; private var heldL: [Float] = [], heldR: [Float] = [], first = true, centre = false
+        fileprivate init(_ up: Bool, _ lock: NSLock, _ film: @escaping () -> Double) { rising = up; self.lock = lock; self.film = film; l.reserveCapacity(48000 * 6); r.reserveCapacity(48000 * 6); v.reserveCapacity(48000 * 6) }
+        /// How much sound is here from a moment on.
+        func reserve(_ t: Double) -> Double { lock.withLock { l.isEmpty || t < start - 0.05 ? 0 : start + Double(l.count) / 48000 - t } }
+        var running: Bool { lock.withLock { began >= 0 && !over } }
+        /// Folds the channels the way macOS does it when it plays a film, and takes the voices out: from the centre, where a film keeps them, or from the middle between left and right.
+        fileprivate func add(_ t: Double, _ b: AVAudioPCMBuffer) { let n = Int(b.frameLength), c = b.floatChannelData!, wide = b.format.channelCount >= 6, half = Float(0.70710678); guard n > 0 else { return }
+            var a = [Float](repeating: 0, count: n), d = a, m = a; if wide { for i in 0..<n { let x = c[2][i] * half; a[i] = c[0][i] + x + c[4][i] * half; d[i] = c[1][i] + x + c[5][i] * half } } else { for i in 0..<n { a[i] = c[0][i]; d[i] = c[1][i] } }
+            if first { var x: Float = 0, y: Float = 0; if wide { for i in 0..<n { x += c[2][i] * c[2][i]; y += c[0][i] * c[0][i] + c[1][i] * c[1][i] } }; centre = wide && x > y * 0.02; lock.withLock { start = t }; first = false }
+            if centre { for i in 0..<n { m[i] = c[2][i] * half } } else { for i in 0..<n { m[i] = (a[i] + d[i]) / 2 } }
+            heldL += a; heldR += d; let w: [Float]; if let voice { w = voice.lift(m) } else { w = centre ? m : [Float](repeating: 0, count: n) }; let k = min(w.count, heldL.count); guard k > 0 else { return }
+            for i in 0..<k { heldL[i] -= w[i]; heldR[i] -= w[i] }; lock.withLock { l += heldL[0..<k]; r += heldR[0..<k]; v += w[0..<k] }; heldL.removeFirst(k); heldR.removeFirst(k) } }
+    private(set) var kept: [Float] = [], keptAt = 0.0, lost: [(Double, Double)] = []   // tests look at what would be heard
+
+    /// Gets the output ready while the pointer is in the player, so a click is answered at once.
+    func warm() { q.async { self.stopping?.cancel(); let w = DispatchWorkItem { [weak self] in guard let self else { return }; if self.lock.withLock({ !self.decks.isEmpty }) { return self.warm() }; self.engine?.stop(); self.engine = nil; self.spare = nil; self.lock.withLock { self.decks = [] } }; self.stopping = w; self.q.asyncAfter(deadline: .now() + 8, execute: w)
+        self.ready(); guard self.engine == nil else { return }; let e = AVAudioEngine(), j = Date(); let s = AVAudioSourceNode(format: Ear.out) { [unowned self] _, at, n, out in let b = UnsafeMutableAudioBufferListPointer(out); self.render(AVAudioTime.seconds(forHostTime: at.pointee.mHostTime), Int(n), b[0].mData!.assumingMemoryBound(to: Float.self), b[1].mData!.assumingMemoryBound(to: Float.self)); return noErr }
+        e.attach(s); e.connect(s, to: e.mainMixerNode, format: Ear.out); if Self.test { e.mainMixerNode.outputVolume = 0 }; e.prepare(); if (try? e.start()) != nil { self.engine = e; self.latency = e.outputNode.presentationLatency }; if Self.told { print(String(format: "tape: ready after %.0f ms, latency %.0f ms", -j.timeIntervalSinceNow * 1000, self.latency * 1000)) } } }
+    /// One voice isolation is always ready, so a click never waits for it.
+    private func ready() { if spare == nil { let j = Date(); spare = Voice(); if Self.told { print(String(format: "tape: voice isolation %@ after %.0f ms", spare == nil ? "missing" : "ready", -j.timeIntervalSinceNow * 1000)) } } }
+    private func lend(_ k: Deck) { ready(); k.voice = spare; spare = nil; q.asyncAfter(deadline: .now() + 0.6) { if self.engine != nil { self.ready() } } }
+    /// The old scene. `began` is called once the tape has taken over from the film's own sound.
+    func leave(_ e: Engine, at now: Double, _ film: @escaping () -> Double, _ began: @escaping () -> Void) {
+        warm(); if lock.withLock({ decks.contains { !$0.rising && !$0.over && $0.freed < 0 } }) { return began() }   // it still plays the scene last seen, and simply goes on
+        let from = Date(), k = Deck(false, lock, film); e.sound(from: max(0, now - Self.lead), to: now + 2.2, wait: false) { [self] d in q.async { guard k.began < 0, let ear = Ear(e.head) else { return }; self.lend(k); var got = false
+            for x in d { if let (t, b) = ear.hear(x, from: now - Self.lead, to: now + 2.2) { k.add(t, b); got = true } }
+            guard got, self.engine != nil, -from.timeIntervalSinceNow < 0.4, k.reserve(film()) > 0.7 else { return }; self.lock.withLock { self.decks.append(k); k.began = CACurrentMediaTime() + 0.01; k.voice = nil }; if Self.told { print(String(format: "tape: old scene after %.0f ms, %.1f s of sound", -from.timeIntervalSinceNow * 1000, Double(k.l.count) / 48000)) }; DispatchQueue.main.async(execute: began) } }
+    }
+    /// The new scene. Its sound is collected as it arrives, and waits for the picture.
+    func arrive(_ e: Engine, at t: Double, _ film: @escaping () -> Double) -> Deck {
+        warm(); let k = Deck(true, lock, film); var ear: Ear?; e.sound(from: t, to: t + 3, wait: true) { [self] d in q.async { if ear == nil { ear = Ear(e.head); self.lend(k) }; for x in d { if let (s, b) = ear?.hear(x, from: t - Self.lead, to: t + 3) { k.add(s, b) } } } }; return k
+    }
+    /// The picture runs. Now the sound winds up to meet it.
+    func play(_ k: Deck) { q.async { self.warm(); guard self.engine != nil else { return }; let now = CACurrentMediaTime(); self.lock.withLock { for o in self.decks where o.freed < 0 { o.freed = now + 0.01; o.fade = Self.mix }; self.decks.append(k); k.began = now + 0.01 } } }
+    /// Whatever still sounds lets go now, softly.
+    func free(_ t: Double) { let now = CACurrentMediaTime(); lock.withLock { for o in decks where o.freed < 0 || o.freed + o.fade > now + t { let had = o.freed < 0 ? 1 : max(0.01, cos(.pi / 2 * min(1, max(0, (now - o.freed) / o.fade)))); o.fade = t / max(0.05, 1 - acos(had) / (.pi / 2)); o.freed = now - o.fade * acos(had) / (.pi / 2) } } }
+    func drop(_ k: Deck?) { guard let k else { return }; lock.withLock { if k.began < 0 { k.over = true } else if k.freed < 0 { k.freed = CACurrentMediaTime(); k.fade = 0.3 } } }
+    private static let told = ProcessInfo.processInfo.environment["TEST_LAMP"] != nil
+
+    private func render(_ host: Double, _ n: Int, _ l: UnsafeMutablePointer<Float>, _ r: UnsafeMutablePointer<Float>) {
+        memset(l, 0, n * 4); memset(r, 0, n * 4); lock.lock(); defer { lock.unlock() }; let one = 1.0 / 48000
+        for k in decks where !k.over && k.began >= 0 && !k.l.isEmpty { let count = k.l.count
+            if !k.set, host + Double(n) * one > k.began { k.set = true; k.began = host; k.pos = k.film() + latency + (host - CACurrentMediaTime()); k.said = k.pos }
+            var g1 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0, clear = 0.0
+            guard k.set else { continue }
+            for i in 0..<n { let t = host - k.began + Double(i) * one; var speed = 1.0, g: Double, h: Double   // g is how much is heard of everything else, h how much of the voices
+                if k.rising { let x = min(1, max(0, t / Self.up)), e = x * x * (3 - 2 * x); g = sin(.pi / 2 * min(1, max(0, t / Self.mix))); h = sin(.pi / 2 * min(1, max(0, (t - 0.1) / (Self.mix - 0.1)))); if t > Self.up { g = max(0, 1 - (t - Self.up) / Self.over); h = g }
+                    if i % 16 == 0 { g1 = tan(.pi * min(20000, 320 * pow(62, e)) / 48000); a1 = 1 / (1 + g1 * (g1 + 1.41421356)); a2 = g1 * a1; a3 = g1 * a2; clear = max(0, min(1, (e - 0.8) / 0.2)) } }
+                else { let x = min(1, t / Self.down), left = max(0, Double(count) / 48000 - (k.pos - k.start)); speed = pow(Self.floor, x * x * (3 - 2 * x))   // evenly in octaves, the way we hear it
+                    g = pow(max(0, 1 - x * x), 1.3) * min(1, t / 0.05) * min(1, left / 0.2)
+                    let y = min(1, t / Self.said), rest = min(1, max(0, Double(count) / 48000 - 0.02 - (k.said - k.start)) / 0.4); h = (1 - y * y * (3 - 2 * y)) * min(1, t / 0.05) * rest * rest * (3 - 2 * rest) }
+                if k.freed >= 0 { let f = (host + Double(i) * one - k.freed) / k.fade; if f >= 1 { k.over = true; break }; if f > 0 { g *= cos(.pi / 2 * f); h *= cos(.pi / 2 * min(1, f * 1.5)) } }   // two people never talk at once for long
+                if g <= 0, h <= 0, t > 0.1 { k.over = true; break }
+                let p = (k.pos - k.start) * 48000, j = Int(p.rounded(.down)), p2 = (k.said - k.start) * 48000, j2 = Int(p2.rounded(.down)); k.pos += speed * one; k.said += one; if j + 2 >= count, j2 + 2 >= count { k.over = true; break }
+                func cubic(_ a: [Float], _ j: Int, _ f: Float) -> Float { let y0 = a[j - 1], y1 = a[j], y2 = a[j + 1], y3 = a[j + 2]; return y1 + 0.5 * f * (y2 - y0 + f * (2 * y0 - 5 * y1 + 4 * y2 - y3 + f * (3 * (y1 - y2) + y3 - y0))) }
+                if j2 >= 1, j2 + 2 < count, h > 0 { let y = cubic(k.v, j2, Float(p2 - Double(j2))) * Float(h * min(1, Double(count - 2 - j2) / 2400)); l[i] += y; r[i] += y }
+                guard j >= 1, j + 2 < count else { continue }; g *= min(1, Double(count - 2 - j) / 2400); let f = Float(p - Double(j)), v = Float(g)
+                if k.rising {   // a gentle low pass that opens
+                    func open(_ y: Double, _ p: inout Double, _ q: inout Double) -> Float { let z = y - q, m = a1 * p + a2 * z, o = q + a2 * p + a3 * z; p = 2 * m - p; q = 2 * o - q; return Float(o + (y - o) * clear) }
+                    l[i] += open(Double(cubic(k.l, j, f)), &k.a, &k.b) * v; r[i] += open(Double(cubic(k.r, j, f)), &k.c, &k.d) * v
+                } else { l[i] += cubic(k.l, j, f) * v; r[i] += cubic(k.r, j, f) * v } }
+        }
+        for p in [l, r] { for i in 0..<n where abs(p[i]) > 0.9 { p[i] = (p[i] < 0 ? -1 : 1) * (0.9 + 0.1 * tanh((abs(p[i]) - 0.9) * 10)) } }   // loud scenes round off instead of cracking
+        decks.removeAll { $0.over }; if Self.test { if kept.isEmpty { keptAt = host } else { let off = host - keptAt - Double(kept.count) * one; if off > 0.002, off < 3 { lost.append((host, off)); kept.append(contentsOf: [Float](repeating: 0, count: Int(off * 48000))) } }; if kept.count < 48000 * 40 { kept.append(contentsOf: UnsafeBufferPointer(start: l, count: n)) } }
+    }
+    /// Tests keep what would be heard, and when it began.
+    func save(_ url: URL, since: Double) { let k = lock.withLock { kept }; if !k.isEmpty { try? k.withUnsafeBytes { Data($0) }.write(to: url); print(String(format: "tape kept from %.2f s after the click", keptAt - since)) }; empty() }
+    func empty() { lock.withLock { kept = []; lost = [] } }
+}

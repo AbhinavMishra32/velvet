@@ -1,0 +1,47 @@
+/// The settings, a whole page in the same large type. No boxes and no form: what it is on the left, what it is set to on the right, with the Mac's own menus behind it.
+struct SettingsPage: View {
+    @ObservedObject var b: Browser; @ObservedObject var f: Finder; @ObservedObject var d: Diary; let size: CGSize, side: CGFloat
+    @AppStorage("glass") private var glass = "clear"; @AppStorage("picture") private var picture = "best"; @AppStorage("memory") private var memory = 256; @AppStorage("history") private var history = true; @AppStorage("previews") private var previews = true
+    @AppStorage("range", store: Taste.store) private var range = "hdr"; @AppStorage("space", store: Taste.store) private var space = "full"; @AppStorage("audioLanguage") private var speech = ""; @AppStorage("textLanguage") private var text = ""
+    /// Yours first, then the most common ones. A language already in use is always in the list.
+    private func languages(_ now: String) -> [String] { var out: [String] = []; for l in Locale.preferredLanguages + [now, "en", "es", "fr", "de", "it", "pt", "hi", "ja", "ko", "zh", "ar", "ru"] where !l.isEmpty && !out.contains(where: { Track.same($0, l) }) { out.append(l) }; return out }
+    private func language(_ name: String, _ none: String, _ v: Binding<String>) -> some View { let all = languages(v.wrappedValue)
+        return Choice(name: name, now: Binding(get: { all.first { Track.same($0, v.wrappedValue) } ?? "" }, set: { v.wrappedValue = $0 }), all: [("", none)] + all.map { ($0, Track.language($0)) }) }
+    private var hdr: Binding<Bool> { Binding(get: { range != "standard" }, set: { range = $0 ? "hdr" : "standard" }) }
+    var body: some View {
+        ZStack(alignment: .topLeading) {
+            Color.black
+            ScrollView {
+                VStack(alignment: .leading, spacing: 34) {
+                    part("Picture") { Choice(name: "Quality", now: $picture, all: [("best", "Best available"), ("1080", "Up to 1080p")]); Choice(name: "Trailers behind films", now: $previews, all: [(true, "On"), (false, "Off")]); Choice(name: "HDR and Dolby Vision", now: hdr, all: [(true, "On"), (false, "Off")]) }
+                    part("Sound and subtitles") { Choice(name: "Sound", now: $space, all: [("full", "Dolby Atmos and surround"), ("stereo", "Stereo")]); language("Spoken language", "As the film was made", $speech); language("Subtitles", "Off", $text) }
+                    part("Add-ons") { AddOns(f: f) }
+                    part("History") { Choice(name: "Remember what I watch", now: $history, all: [(true, "On"), (false, "Off")]) }
+                    part("App") { Choice(name: "Glass", now: $glass, all: [("clear", "Clear"), ("system", "Same as macOS")]); Choice(name: "Memory for streaming", now: $memory, all: [(128, "128 MB"), (256, "256 MB"), (512, "512 MB")]) }
+                    Text("Films, series and people come from Stremio's catalogue and TMDB, the names of seasons from TVmaze. Trailers are found by Trailerio.").font(.system(size: 11)).lineSpacing(2).foregroundStyle(.white.opacity(0.5))
+                }.frame(width: min(520, size.width - side - 2 * Flow.side), alignment: .leading).padding(.leading, side + Flow.side).frame(maxWidth: .infinity, alignment: .leading)
+            }.contentMargins(.top, max(64, size.height * 0.15 - 6), for: .scrollContent).contentMargins(.bottom, 60, for: .scrollContent)
+        }.frame(width: size.width, height: size.height)
+    }
+    private func part<V: View>(_ name: String, @ViewBuilder _ rows: () -> V) -> some View { VStack(alignment: .leading, spacing: 0) { Text(name).font(.system(size: 17, weight: .bold)).padding(.bottom, 6).accessibilityAddTraits(.isHeader); rows() } }
+}
+
+/// One setting. Two values change places with a click, more open the Mac's own menu.
+struct Choice<T: Hashable>: View {
+    let name: String; @Binding var now: T; let all: [(T, String)]; @StateObject private var hand = Hand()
+    var body: some View {
+        let i = all.firstIndex { $0.0 == now } ?? 0
+        Group {
+            if all.count == 2 { Button { withAnimation(Motion.travel) { now = all[1 - i].0 } } label: { row(i) }.buttonStyle(Press(deep: 0.985)) }
+            else { Menu { Picker(name, selection: $now) { ForEach(all, id: \.0) { Text($0.1).tag($0.0) } }.pickerStyle(.inline).labelsHidden() } label: { row(i) }.menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden) }
+        }.onHover { h in withAnimation(Motion.reach) { hand.on = h } }.accessibilityLabel("\(name), \(all[i].1)")
+    }
+    private func row(_ i: Int) -> some View {
+        HStack(spacing: 8) { Text(name).foregroundStyle(.white.opacity(hand.on ? 1 : 0.85)); Spacer(minLength: 20)
+            ZStack(alignment: .trailing) { Text(all[i].1).foregroundStyle(.white.opacity(hand.on ? 1 : 0.6)).id(i).transition(.asymmetric(insertion: .offset(y: 32), removal: .offset(y: -32))) }.frame(height: 24, alignment: .trailing).clipped()
+            Image(systemName: "chevron.up.chevron.down").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(all.count > 2 ? 0.6 : 0)).frame(width: 12)
+        }.font(.system(size: 13)).frame(height: 32).contentShape(Rectangle())
+    }
+}
+
+struct Press: ButtonStyle { var deep = 0.95; func makeBody(configuration c: Configuration) -> some View { c.label.scaleEffect(c.isPressed ? deep : 1).animation(c.isPressed ? Motion.push : Motion.lift, value: c.isPressed) } }
