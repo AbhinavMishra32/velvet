@@ -19,22 +19,21 @@ enum Parts {
     struct Word { var part: Part, open = false, sure = false }   // open: no end was given, so it goes on to the last second
     /// Two lists that know nothing of each other, held against each other and against the length of this file.
     static func judge(_ lists: [[Word]], _ long: Double) -> [Part] {
-        guard long > 120 else { return [] }; var kept: [([Word], Bool)] = []
-        for l in lists { let ends = l.filter { $0.part.kind == .credits }; if l.contains(where: { $0.part.from > long - 8 || !$0.open && $0.part.to > long + 4 }) { continue }   // it runs on past the end of this file: another cut of the episode
-            kept.append((l, ends.contains { !$0.open && long - $0.part.to < 20 })) }   // the credits end where this file ends: the very same cut
-        return [Part.Kind.recap, .intro, .credits].compactMap { k in let all = kept.compactMap { l in l.0.first { $0.part.kind == k }.map { ($0, l.1) } }; guard let a = all.first else { return nil }; var p = a.0.part; if a.0.open { p.to = long }
-            if all.count > 1 { let b = all[1].0.part; guard abs(p.from - b.from) <= 8, k == .credits || abs(p.to - b.to) <= 4 else { return nil }; p.from = max(p.from, b.from); if k != .credits { p.to = min(p.to, b.to) } else if !all[1].0.open { p.to = a.0.open ? b.to : min(p.to, b.to) } }   // they agree: the later start and the earlier end
-            else if !a.1, !a.0.sure { return nil }
+        guard long > 120 else { return [] }; var kept: [[Word]] = []
+        for l in lists { if l.contains(where: { $0.part.from > long - 8 || !$0.open && $0.part.to > long + 4 }) { continue }   // it runs on past the end of this file: another cut of the episode
+            kept.append(l) }
+        return [Part.Kind.recap, .intro, .credits].compactMap { k in let all = kept.compactMap { l in l.first { $0.part.kind == k }.map { ($0, 0) } }; guard let a = all.first else { return nil }; var p = a.0.part; if a.0.open { p.to = long }
+            if all.count > 1 { let b = all[1].0.part; guard abs(p.from - b.from) <= 8, k == .credits || abs(p.to - b.to) <= 4 else { p = a.0.sure ? p : b; if !a.0.sure, all[1].0.open { p.to = long }; if k != .credits { p.to -= 0.6 }; return fits(p, long) }; p.from = max(p.from, b.from); if k != .credits { p.to = min(p.to, b.to) } else if !all[1].0.open { p.to = a.0.open ? b.to : min(p.to, b.to) } }   // they agree: the later start and the earlier end. They don't: the one several people sent, otherwise the list Stremio Enhanced goes by
             if k != .credits { p.to -= 0.6 }; return fits(p, long) }   // rather half a second of the titles than a missed first word
     }
-    /// Both are free to read and need no key. They are told the public number of the series, the season, the episode and the length, and nothing else. introdb.app: use allowed, credit appreciated. theintrodb.org: the list Stremio Enhanced's own skip plugin reads; only its public format is used here, none of its code.
+    /// Both are free to read and need no key. They are told the public number of the series or film, the season, the episode and the length, and nothing else. Films are only in the second. introdb.app: use allowed, credit appreciated. theintrodb.org: the list Stremio Enhanced's own skip plugin reads; only its public format is used here, none of its code.
     static func ask(_ id: String, _ season: Int, _ episode: Int, _ long: Double) async -> [[Word]] {
-        guard id.hasPrefix("tt"), season > 0, episode > 0 else { return [] }
+        let film = season == 0 && episode == 0; guard id.hasPrefix("tt"), film || season > 0 && episode > 0 else { return [] }; let place = film ? "" : "&season=\(season)&episode=\(episode)"
         func get<T: Decodable>(_ s: String, _ type: T.Type) async -> T? { guard let u = URL(string: s) else { return nil }; guard let (d, r) = try? await URLSession.shared.data(for: URLRequest(url: u, timeoutInterval: 8)), (r as? HTTPURLResponse)?.statusCode == 200 else { return nil }; return try? JSONDecoder().decode(T.self, from: d) }
         struct A: Decodable { struct S: Decodable { let start_ms: Double?, end_ms: Double?, confidence: Double?, submission_count: Int? }; let intro: S?, recap: S?, outro: S? }; struct B: Decodable { struct S: Decodable { let start_ms: Double?, end_ms: Double? }; let intro: [S]?, recap: [S]?, credits: [S]? }
-        async let a = get("https://api.introdb.app/segments?imdb_id=\(id)&season=\(season)&episode=\(episode)", A.self); async let b = get("https://api.theintrodb.org/v3/media?imdb_id=\(id)&season=\(season)&episode=\(episode)&duration_ms=\(Int(long * 1000))", B.self); let (x, y) = await (a, b)
+        async let a = film ? nil : get("https://api.introdb.app/segments?imdb_id=\(id)\(place)", A.self); async let b = get("https://api.theintrodb.org/v4/media?imdb_id=\(id)\(place)&duration_ms=\(Int(long * 1000))", B.self); let (x, y) = await (a, b)
         func word(_ k: Part.Kind, _ s: Double?, _ e: Double?, _ sure: Bool) -> Word? { s == nil && e == nil ? nil : Word(part: Part(kind: k, from: (s ?? 0) / 1000, to: (e ?? long * 1000) / 1000), open: e == nil, sure: sure) }
-        func one(_ k: Part.Kind, _ s: A.S?) -> Word? { s.flatMap { word(k, $0.start_ms, $0.end_ms, ($0.submission_count ?? 0) > 1 && ($0.confidence ?? 0) >= 0.7) } }; func many(_ k: Part.Kind, _ s: [B.S]?) -> Word? { s.flatMap { $0.count == 1 ? word(k, $0[0].start_ms, $0[0].end_ms, false) : nil } }
+        func one(_ k: Part.Kind, _ s: A.S?) -> Word? { s.flatMap { ($0.confidence ?? 0) < 0.5 ? nil : word(k, $0.start_ms, $0.end_ms, ($0.submission_count ?? 0) > 1 && ($0.confidence ?? 0) >= 0.7) } }; func many(_ k: Part.Kind, _ s: [B.S]?) -> Word? { let all = (s ?? []).filter { ($0.start_ms ?? 0) > 0 || ($0.end_ms ?? 0) > 0 }.compactMap { word(k, $0.start_ms, $0.end_ms, false) }; return (k == .credits ? all.reversed() : all).first { fits($0.part, long) != nil } }   // several entries: the one that can be true
         return [[one(.recap, x?.recap), one(.intro, x?.intro), one(.credits, x?.outro)].compactMap { $0 }, [many(.recap, y?.recap), many(.intro, y?.intro), many(.credits, y?.credits)].compactMap { $0 }].filter { !$0.isEmpty }
     }
     /// The file's own chapters first. The lists only fill in what it doesn't say, and a chapter called just "Intro" gives way when they name another place.
@@ -97,11 +96,16 @@ enum Parts {
             while let p, !p.ready { try? await Task.sleep(for: .milliseconds(120)); if Task.isCancelled { return } }; try? await Task.sleep(for: .milliseconds(900)); guard !Task.isCancelled, let self else { return }
             if !same || !self.reach.many { var all = known(); if all.isEmpty { all = await Finder.episodes(t) }; guard !Task.isCancelled else { return }; self.reach.fill(t, all, e); p?.series = self.reach.many
                 let n = await Seasons.names(t, all), x = await Seasons.extras(t); guard !Task.isCancelled else { return }; self.reach.name(n, x) } })
+        times(t, e, p); p.soon = { [weak self] in self?.lookup(after: e) }
+    }
+    /// A film has nothing after it, but it has parts to pass over too.
+    func film(_ t: Title, _ p: PlayerModel) { clear(); player = p; settled = true; times(t, nil, p) }
+    private func times(_ t: Title, _ e: Episode?, _ p: PlayerModel) {
         work.append(Task { @MainActor [weak self, weak p] in
             while let p, !p.ready || p.duration <= 0 { try? await Task.sleep(for: .milliseconds(120)); if Task.isCancelled { return } }; guard let p else { return }; let long = p.duration; var own: [Media.Chapter] = p.engine?.media.chapters ?? []
             if p.engine == nil, let a = p.player.currentItem?.asset, let g = try? await a.loadChapterMetadataGroups(bestMatchingPreferredLanguages: Locale.preferredLanguages) { for c in g { if let i = c.items.first(where: { $0.commonKey == .commonKeyTitle }), let n = try? await i.load(.stringValue) { own.append(.init(from: c.timeRange.start.seconds, to: c.timeRange.end.seconds, name: n)) } } }
-            let mine = Parts.named(own, long); guard !Task.isCancelled else { return }; self?.parts = mine; let told = Parts.judge(await Parts.ask(t.id, e.season ?? 0, e.index, long), long); guard !Task.isCancelled else { return }; self?.parts = Parts.join(mine, told) })
-        p.soon = { [weak self] in self?.lookup(after: e) }
+            let mine = Parts.named(own, long); guard !Task.isCancelled else { return }; self?.parts = mine; var told = Parts.judge(await Parts.ask(t.id, e?.season ?? 0, e?.index ?? 0, long), long); if e == nil { told.removeAll { $0.kind == .credits && $0.to > long - 10 } }   // a film: often there is one more scene after the credits, so they are only passed over when it is known where they end
+             guard !Task.isCancelled else { return }; self?.parts = Parts.join(mine, told) })
     }
     /// Everything goes when the film is left; the list of episodes stays as long as it is the same series.
     func clear(all: Bool = true) { work.forEach { $0.cancel() }; work = []; ahead?.drop(); ahead = nil; forget(); settled = false; parts = []; coming = nil; still = nil; pass = nil; if offer != nil { offer = nil }; if all { title = nil; now = nil; hush?.cancel(); if line != nil { line = nil }; reach.clear(); player?.series = false } }

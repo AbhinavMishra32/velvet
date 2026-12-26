@@ -53,7 +53,7 @@ struct RootView: View {
     }
     /// Everything about the other episodes while one is playing is in `Onward`. It asks here for the version that carries on best from this one, and says when another episode has taken over.
     func follow(_ t: Title, _ e: Episode?, _ k: Kin?) {
-        guard let e else { return }; player.onward.follow(t, e, player, known: { [finder, browser] in browser.open == t ? finder.episodes : [] }, find: { [finder] n in await finder.closest(t.type, n.id, to: k) }) { [finder, browser] l, n in
+        guard let e else { return player.onward.film(t, player) }; player.onward.follow(t, e, player, known: { [finder, browser] in browser.open == t ? finder.episodes : [] }, find: { [finder] n in await finder.closest(t.type, n.id, to: k) }) { [finder, browser] l, n in
             rescue(l, t, n); if browser.open == t { finder.guide.choose(n) }; Diary.shared.begin(t, n); follow(t, n, l.kin) }
     }
     func pick(_ t: Title) { let p = NSOpenPanel(); p.message = "Choose an MKV file to play"; if p.runModal() == .OK, let u = p.url { finder.guide.say(nil); player.thing = finder.episode == nil ? "film" : "episode"; player.gaveUp = { [finder] why, _ in Task { @MainActor in try? await Task.sleep(for: .milliseconds(650)); finder.guide.say(("This file can't be played", why)) } }; let type = t.type, id = finder.episode?.id ?? t.id; player.library = { [finder] in await finder.subtitles(type, id) }; if browser.open != nil { Preview.shared.carry(); player.show.begin(player) } else { Preview.shared.hold() }; player.open(u.path, title: t.name); player.last = Last(url: u.path, name: t.name, thing: player.thing, type: type, id: id); Diary.shared.begin(t, finder.episode) } }
