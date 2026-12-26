@@ -106,15 +106,17 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         f.origin = NSPoint(x: min(max(room.minX, mid.x - f.width / 2), room.maxX - f.width).rounded(), y: min(max(room.minY, mid.y - f.height / 2), room.maxY - f.height).rounded())
         glide.go(window, stage, to: f, in: Motion.calm ? 0 : 0.7) { [weak self] in if let z = self?.film, !window.styleMask.contains(.fullScreen) { window.contentAspectRatio = z } }
     }
-    let player = PlayerModel(), browser = Browser(), finder = Finder(); var window: NSWindow!
+    let player = PlayerModel(), browser = Browser(), finder = Finder(); var window: NSWindow!; private weak var opening: Opening?; private var tested: Opening?
     func applicationDidFinishLaunching(_ n: Notification) {
         _ = Lamp.shared   // gets the light ready in the background
         Vault.setup()
         if let i = CommandLine.arguments.firstIndex(of: "--self-test"), CommandLine.arguments.count > i + 1 { SelfTest.run(player, CommandLine.arguments[i + 1]); return }
         window = (ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil ? TestWindow.self : NSWindow.self).init(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 780), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
-        window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden; window.isReleasedWhenClosed = false; window.backgroundColor = .black; window.title = "AtmosCinema"; if ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil { window.title = "Test"; window.titleVisibility = .visible; NSApp.dockTile.badgeLabel = "Test" }   // so nobody takes a test window for the real app
+        window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden; window.isReleasedWhenClosed = false; window.backgroundColor = .black; window.title = "Velvet"; if ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil { window.title = "Test"; window.titleVisibility = .visible; NSApp.dockTile.badgeLabel = "Test" }   // so nobody takes a test window for the real app
         window.toolbar = NSToolbar(); window.toolbarStyle = .unified; window.titlebarSeparatorStyle = .none; window.delegate = self   // an empty toolbar centres the window buttons in the glass
         let host = NSHostingView(rootView: RootView(player: player, browser: browser, finder: finder)); host.safeAreaRegions = []; host.sizingOptions = []; window.contentMinSize = NSSize(width: 900, height: 600); player.shape = { [weak self] z in self?.shape(z) }; player.home = { [browser] in browser.open != nil && browser.place != .settings }; stage.host = host; stage.addSubview(host); window.contentView = stage; window.center(); if ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil { window.orderBack(nil); for (n, o) in [(NSApplication.didBecomeActiveNotification, NSApp as Any), (NSWindow.didBecomeKeyNotification, window as Any), (NSWindow.didBecomeMainNotification, window as Any)] { NotificationCenter.default.post(name: n, object: o) } } else { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }   // tests stay behind everything
+        // Out of the icon into the films. Not on the way back into a film, and not for anybody who wants less motion
+        if !Motion.calm, ProcessInfo.processInfo.environment["TEST_PART"] == "opening" || ProcessInfo.processInfo.environment["SNAPSHOTS"] == nil && Last.saved == nil { let seen = UserDefaults.standard.bool(forKey: "opened"); if ProcessInfo.processInfo.environment["SNAPSHOTS"] == nil { UserDefaults.standard.set(true, forKey: "opened") }; open(full: ProcessInfo.processInfo.environment["TEST_HALF"].map { $0 == "full" } ?? !seen) }
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [player, browser, finder] e in
             if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "k", !player.visible { browser.toggleSearch(); return nil }
             if !player.visible, !e.modifierFlags.contains(.command) {
@@ -146,15 +148,22 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             if let h = l.hash { player.open(torrent: h, trackers: l.trackers, file: l.file, title: l.name, at: l.at) } else if let u = l.url { player.open(u, title: l.name, at: l.at) }; player.last = l
             if let v = Diary.shared.visits.first(where: { $0.last.key == l.key }), let root = (self.stage.host as? NSHostingView<RootView>)?.rootView { Diary.shared.begin(v.title, v.episode); root.follow(v.title, v.episode, l.kin) } } } }   // only now: opening a film clears what belonged to the one before
         let menu = NSMenu(), app = NSMenuItem(), sub = NSMenu(), edit = NSMenuItem(), es = NSMenu(title: "Edit")
-        sub.addItem(withTitle: "Quit AtmosCinema", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"); app.submenu = sub
+        sub.addItem(withTitle: "Quit Velvet", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"); app.submenu = sub
         es.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"); es.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"); edit.submenu = es
         // The same places as in the sidebar, with the shortcuts Mac apps use for them
         let set = NSMenuItem(title: "Settings…", action: #selector(settings), keyEquivalent: ","); sub.insertItem(set, at: 0); sub.insertItem(.separator(), at: 1)
         let view = NSMenuItem(), vs = NSMenu(title: "View"); strip.keyEquivalentModifierMask = [.control, .command]; vs.addItem(strip); vs.addItem(.separator())
         vs.addItem(withTitle: "Home", action: #selector(toHome), keyEquivalent: "1"); vs.addItem(withTitle: "History", action: #selector(history), keyEquivalent: "y"); view.submenu = vs
-        for m in [set] + vs.items { m.target = self }
+        let again = NSMenuItem(title: "Play Opening", action: #selector(replay), keyEquivalent: ""); sub.insertItem(again, at: 1); for m in [set, again] + vs.items { m.target = self }
         menu.items = [app, edit, view]; NSApp.mainMenu = menu
     }
+    /// The films come to rest while the light parts in front of them.
+    private func open(full: Bool) {
+        guard opening == nil, let host = stage.host else { return }; let o = Opening(stage.bounds, full: full); stage.addSubview(o); opening = o; if ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil { tested = o }
+        o.parting = { [weak host] in guard let l = host?.layer else { return }; let z = l.bounds.size, a = CABasicAnimation(keyPath: "transform"), k: CGFloat = 1.07, p = l.anchorPoint; a.fromValue = CATransform3DConcat(CATransform3DMakeScale(k, k, 1), CATransform3DMakeTranslation(z.width * (p.x - 0.5) * (k - 1), z.height * (p.y - 0.5) * (k - 1), 0)); a.toValue = CATransform3DIdentity; a.duration = full ? 2.2 : 1.35; a.timingFunction = CAMediaTimingFunction(controlPoints: 0.16, 0.9, 0.24, 1); l.add(a, forKey: "opening") }
+        o.begin()
+    }
+    @MainActor @objc private func replay() { open(full: true) }
     private let strip = NSMenuItem(title: "Hide Sidebar", action: #selector(toggleStrip), keyEquivalent: "s")
     @MainActor @objc private func toggleStrip() { browser.toggleStrip() }
     @MainActor @objc private func settings() { browser.turn(to: .settings) }
@@ -459,6 +468,10 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             await wait(600); p.show.begin(p); p.open(f, title: "Sound test", at: at); for _ in 0..<300 where p.player.timeControlStatus != .playing { await wait(50) }; say("runs"); await wait(4500); say("after 4.5 s"); for _ in 0..<2 { p.player.pause(); await wait(500); print("RESUME", Date()); p.player.play(); await wait(700) }; say("bare pause")
             p.skip(10); await wait(3500); say("after +10"); p.seek(to: p.duration * 0.6); await wait(5500); say("after a far jump"); p.toggle(); await wait(900); p.toggle(); await wait(1500); say("after a pause")
             if let t = p.audios.first(where: { $0.id != p.audio && $0.ok }) { p.hear(t); await wait(5000); say("after another track") }; p.leave(); await wait(800); NSApp.terminate(nil); return }
+        if ProcessInfo.processInfo.environment["TEST_PART"] == "opening" {   // the opening over the real wall, and how evenly its pictures come. TEST_HALF: full or quick
+            guard let o = tested else { print("OPENING none"); NSApp.terminate(nil); return }; let from = Date(); var done = o.superview == nil; o.finished = { done = true }; var k = 0
+            while !done, -from.timeIntervalSinceNow < 9 { if ProcessInfo.processInfo.environment["TEST_LOOK"] != nil { let q = Process(); q.executableURL = URL(fileURLWithPath: "/usr/sbin/screencapture"); q.arguments = ["-x", "-o", "-l", "\(window.windowNumber)", "\(dir)/o\(String(format: "%02d", k)).png"]; q.standardError = FileHandle.nullDevice; try? q.run(); while q.isRunning { try? await Task.sleep(for: .milliseconds(4)) }; k += 1 }; await wait(120) }
+            let b = o.beats, g = zip(b.dropFirst(), b).map { ($0 - $1) * 1000 }, m = g.isEmpty ? 0 : g.sorted()[g.count / 2]; print(String(format: "OPENING done %@, %d pictures, usual gap %.1f ms, longest %.1f ms, late %d, shown for %.2f s, away %@", done ? "yes" : "no", b.count, m, g.max() ?? 0, g.filter { $0 > m * 1.6 }.count, (b.last ?? 0) - (b.first ?? 0), o.superview == nil ? "yes" : "no")); await wait(700); NSApp.terminate(nil); return }
         if ProcessInfo.processInfo.environment["TEST_PART"] == "sidebar" {   // the sidebar, the history and the settings, at rest and part-way. TEST_HALF splits it in two
             let b = browser, d = Diary.shared, half = ProcessInfo.processInfo.environment["TEST_HALF"] ?? "1"; b.strip = true; await wait(2600); print("history:", d.visits.count, "in days:", d.days.map { "\($0.name) \($0.visits.count)" })
             var beats: [Double] = []; let beat = Beat { t in beats.append(t) }, link = window.displayLink(target: beat, selector: #selector(Beat.tick(_:))); link.add(to: .main, forMode: .common)
