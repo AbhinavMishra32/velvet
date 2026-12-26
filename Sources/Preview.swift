@@ -107,8 +107,8 @@ final class Preview: ObservableObject {
         Task { @MainActor in for k in 1...16 { guard loud == on else { return }; player.volume = on ? pow(Float(k) / 16, 2) * Fader.quiet : player.volume * 0.72; try? await Task.sleep(for: .milliseconds(28)) }; if !loud { player.isMuted = true; player.volume = 0 } }
     }
     /// Watch it properly: from the start, with sound, and nothing in front of it.
-    /// Into a film: the trailer is as loud as ever until the sound of the change has risen out of it, and only then melts away beneath it. There is never a hole between the two.
-    @MainActor func melt() { guard loud else { return }; Swell.shared.part(); Task { @MainActor in let j = Date(); while !Swell.shared.sounding, -j.timeIntervalSinceNow < 1.2 { try? await Task.sleep(for: .milliseconds(10)) }; try? await Task.sleep(for: .milliseconds(380)); let v = player.volume
+    /// Into a film: the trailer is as loud as ever until the sound of the change has risen out of it, and only then melts away beneath it, voices and all, as they are. There is never a hole between the two.
+    @MainActor func melt() { guard loud else { return }; Task { @MainActor in let j = Date(); while !Swell.shared.sounding, -j.timeIntervalSinceNow < 1.2 { try? await Task.sleep(for: .milliseconds(10)) }; try? await Task.sleep(for: .milliseconds(380)); let v = player.volume
         for k in 1...50 { guard loud else { return }; player.volume = v * Float(pow(cos(.pi / 2 * Double(k) / 50), 1.4)); try? await Task.sleep(for: .milliseconds(26)) }; withAnimation(Motion.small) { loud = false }; player.isMuted = true; player.volume = 0 } }
     @MainActor func watch(_ on: Bool) { guard shown || !on else { return }; withAnimation(Motion.travel) { wide = on }; if on { player.seek(to: .zero); player.play(); sound(true) } }
     /// Nobody watches a covered window, or one behind another app's work. Only on the way into a film the trailer goes on, because the lens carries it over.

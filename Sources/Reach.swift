@@ -8,7 +8,7 @@ import SwiftUI
     @Published private(set) var pos: CGFloat = 0           // which one stands at the left edge
     @Published private(set) var now: Episode?; @Published private(set) var word: String?   // the one that is playing, and why another couldn't be had
     @Published private(set) var haze: CGImage?             // the series' own picture as nothing but its light, for episodes that have none
-    private(set) var title: Title?; private var away: Task<Void, Never>?, rest: Task<Void, Never>?, quiet: Task<Void, Never>?, drag: CGFloat?; let lean = Lean()
+    private(set) var title: Title?; private var away: Task<Void, Never>?, rest: Task<Void, Never>?, quiet: Task<Void, Never>?, drag: CGFloat?
     var step: CGFloat = 200, fit: CGFloat = 4               // from one to the next, and how many fit: the view says so
     private var most: CGFloat { max(0, CGFloat(list.count) - fit) }
     /// The shelf only moves when the one in front would not be all in view.
@@ -19,7 +19,7 @@ import SwiftUI
     func playing(_ e: Episode) { now = line.first { $0.id == e.id } ?? e; if !here { home() } }
     func clear() { turn(false); g.clear(); title = nil; now = nil; haze = nil; at = 0; pos = 0 }
     /// Back to the episode that is playing.
-    private func home() { if let n = now, let i = g.parts.firstIndex(where: { $0.list.contains { $0.id == n.id } }) { g.turn(to: i); at = g.parts[i].list.firstIndex { $0.id == n.id } ?? 0 } else { at = 0 }; pos = lead(at, fresh: true); lean.v = .zero }
+    private func home() { if let n = now, let i = g.parts.firstIndex(where: { $0.list.contains { $0.id == n.id } }) { g.turn(to: i); at = g.parts[i].list.firstIndex { $0.id == n.id } ?? 0 } else { at = 0 }; pos = lead(at, fresh: true) }
     /// The strip is built first and rises with the next picture, so building it never makes the movement stutter. Once it is down, all of it goes, its pictures too.
     func turn(_ on: Bool) {
         away?.cancel(); rest?.cancel(); if on { word = nil; home(); here = true; light(); away = Task { @MainActor [weak self] in try? await Task.sleep(for: .milliseconds(34)); if !Task.isCancelled { self?.up = true } } }
@@ -30,10 +30,10 @@ import SwiftUI
     // MARK: moving
     func point(_ i: Int) { guard list.indices.contains(i), i != at, drag == nil else { return }; withAnimation(Motion.reach) { at = i; word = nil }; settle() }
     private func settle() { rest?.cancel(); rest = Task { @MainActor [weak self] in try? await Task.sleep(for: .milliseconds(450)); if !Task.isCancelled, let self, let e = self.front { self.owner?.consider(e) } } }
-    func go(_ d: Int) { let i = at + d; guard list.indices.contains(i) else { if g.parts.indices.contains(g.at + d) { season(g.at + d, end: d < 0) }; return }; lean.v = .zero; withAnimation(Motion.reach) { at = i; pos = lead(i); word = nil }; settle() }
+    func go(_ d: Int) { let i = at + d; guard list.indices.contains(i) else { if g.parts.indices.contains(g.at + d) { season(g.at + d, end: d < 0) }; return }; withAnimation(Motion.reach) { at = i; pos = lead(i); word = nil }; settle() }
     /// Another season comes from its side, with the episode in front that one would want: the playing one, else the first not yet seen.
     func season(_ i: Int, end: Bool = false) { guard g.parts.indices.contains(i), i != g.at else { return }; let l = g.parts[i].list, seen = Self.seen
-        let k = end ? l.count - 1 : l.firstIndex { $0.id == now?.id } ?? l.firstIndex { !(seen[$0.id]?.done ?? false) && !$0.upcoming } ?? 0; g.turn(to: i); lean.v = .zero; withAnimation(Motion.travel) { word = nil; at = k; pos = lead(k, fresh: true) }; settle() }
+        let k = end ? l.count - 1 : l.firstIndex { $0.id == now?.id } ?? l.firstIndex { !(seen[$0.id]?.done ?? false) && !$0.upcoming } ?? 0; g.turn(to: i); withAnimation(Motion.travel) { word = nil; at = k; pos = lead(k, fresh: true) }; settle() }
     /// The latest sitting with each episode.
     static var seen: [String: Visit] { Dictionary(Diary.shared.visits.compactMap { v in v.episode.map { ($0.id, v) } }, uniquingKeysWith: { a, _ in a }) }
     func play(_ i: Int? = nil) { guard let e = i.map({ list.indices.contains($0) ? list[$0] : nil }) ?? front else { return }; if let i, i != at { point(i) }; guard !e.upcoming else { return }; if e.id == now?.id { owner?.close() } else { owner?.go(e) } }
@@ -46,10 +46,8 @@ import SwiftUI
     }
     private func rest(on now: Bool) { rest?.cancel(); rest = Task { @MainActor [weak self] in if !now { try? await Task.sleep(for: .milliseconds(140)) }; guard !Task.isCancelled, let self else { return }; self.drag = nil; withAnimation(Motion.travel) { self.pos = min(self.most, max(0, self.pos.rounded())) }; self.settle() } }
 }
-/// How the one in front leans towards the pointer. Apart from the rest, so nothing else is drawn again for it.
-@MainActor final class Lean: ObservableObject { @Published var v = CGSize.zero }
 
-/// The shelf, as on an Apple TV: from the left edge on, all pictures alike and bright, each with its own words beneath. The one in front rises off the film and leans with the pointer. The seasons stand above it as plain words.
+/// The shelf, as on an Apple TV: from the left edge on, all pictures alike and bright, each with its own words beneath. The one in front is simply in full light, the others a stop darker; nothing grows or tilts. The seasons stand above it as plain words.
 struct Episodes: View {
     @ObservedObject var r: Reach; @ObservedObject var g: Guide; let model: PlayerModel
     init(_ m: PlayerModel) { model = m; r = m.onward.reach; g = m.onward.reach.g }
@@ -76,11 +74,11 @@ struct Episodes: View {
     private func shelf(_ p: Guide.Part, _ w: CGFloat, _ high: CGFloat, _ full: CGFloat, _ step: CGFloat, _ far: CGFloat, _ seen: [String: Visit]) -> some View {
         let first = Int(r.pos.rounded(.down)), near = max(0, min(p.list.count, first - 2))..<max(0, min(p.list.count, first + Int(w / step) + 4))
         return ZStack { ForEach(near, id: \.self) { i in let e = p.list[i], on = i == r.at
-            Cell(e: e, on: on, playing: e.id == r.now?.id, visit: seen[e.id], word: on ? r.word : nil, haze: r.haze, place: i, full: full, high: high, model: model, lean: r.lean)
+            Cell(e: e, on: on, playing: e.id == r.now?.id, visit: seen[e.id], word: on ? r.word : nil, haze: r.haze, place: i, full: full, high: high, model: model)
                 .modifier(Rise(on: r.up, order: 1 + min(5, max(0, i - first)), far: far)).position(x: x(i, full, step), y: (high + Self.words) / 2).zIndex(on ? 1 : 0)
                 .accessibilityElement().accessibilityLabel("Episode \(e.index), \(e.label)" + (e.id == r.now?.id ? ", playing" : e.upcoming ? ", not out yet" : "")).accessibilityAddTraits(.isButton).accessibilityAction { r.play(i) } } }
             .frame(width: w, height: high + Self.words).contentShape(Rectangle())
-            .onContinuousHover { if case .active(let q) = $0, let i = hit(q.x, near, full, step) { r.point(i); if !Motion.calm, i == r.at { r.lean.v = CGSize(width: min(1, max(-1, (q.x - x(i, full, step)) / full * 2)), height: min(1, max(-1, q.y / high * 2 - 1))) } } else { r.lean.v = .zero } }
+            .onContinuousHover { if case .active(let q) = $0, let i = hit(q.x, near, full, step) { r.point(i) } }
             .onTapGesture { q in if let i = hit(q.x, near, full, step) { r.play(i) } else { model.show(.none) } }
     }
     private func hit(_ q: CGFloat, _ all: Range<Int>, _ full: CGFloat, _ step: CGFloat) -> Int? { all.first { abs(q - x($0, full, step)) <= full / 2 + 6 } }
@@ -88,17 +86,17 @@ struct Episodes: View {
 
 /// An episode on the shelf: its picture, and beneath it which one it is, its title, its story, and how long it is.
 private struct Cell: View {
-    let e: Episode, on: Bool, playing: Bool, visit: Visit?, word: String?, haze: CGImage?, place: Int, full: CGFloat, high: CGFloat, model: PlayerModel, lean: Lean
+    let e: Episode, on: Bool, playing: Bool, visit: Visit?, word: String?, haze: CGImage?, place: Int, full: CGFloat, high: CGFloat, model: PlayerModel
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            Still(e: e, on: on, playing: playing, visit: visit, haze: haze, place: place, full: full, high: high, model: model).modifier(Lifted(on: on, lean: lean)).zIndex(1)
+            Still(e: e, on: on, playing: playing, visit: visit, haze: haze, place: place, full: full, high: high, model: model).modifier(Lit(on: on))
             VStack(alignment: .leading, spacing: 2) {
                 let own = "Episode \(e.index)"
                 Text(e.label == own ? " " : own.uppercased()).font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(on ? 0.7 : 0.5))
                 Text(e.label).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white.opacity(on ? 1 : 0.8)).lineLimit(1)
                 Text(word ?? e.story).font(.system(size: 12.5, weight: word == nil ? .regular : .semibold)).lineSpacing(1.5).lineLimit(3).foregroundStyle(.white.opacity(word != nil ? 1 : on ? 0.8 : 0.5)).fixedSize(horizontal: false, vertical: true)
                 Facts(playing: playing, e: e, visit: visit, model: model).font(.system(size: 12, weight: .medium)).foregroundStyle(.white.opacity(on ? 0.7 : 0.45)).lineLimit(1).padding(.top, 2)
-            }.shadow(color: .black.opacity(0.5), radius: 5).padding(.top, 12).offset(y: on ? high * 0.04 : 0).frame(width: full, height: Episodes.words, alignment: .topLeading)
+            }.shadow(color: .black.opacity(0.5), radius: 5).padding(.top, 12).frame(width: full, height: Episodes.words, alignment: .topLeading)
         }.frame(width: full, height: high + Episodes.words)
     }
     private struct Facts: View { let playing: Bool, e: Episode, visit: Visit?; @ObservedObject var model: PlayerModel
@@ -107,12 +105,8 @@ private struct Cell: View {
             let long = playing && model.duration > 0 ? Resume.short(max(60, model.duration - model.time)) + " left" : visit.flatMap { $0.long > 0 && !$0.done && $0.at > 30 ? Resume.short($0.long - $0.at) + " left" : nil } ?? e.minutes.map { "\($0) min" } ?? visit.flatMap { $0.long > 0 ? Resume.short($0.long) : nil }
             Text([day, e.upcoming ? nil : long].compactMap { $0 }.joined(separator: "  ·  ")).monospacedDigit() } }
 }
-/// In front: nearer, with a deeper shadow, and turned a little towards the pointer, with light passing over it.
-private struct Lifted: ViewModifier { let on: Bool; @ObservedObject var lean: Lean
-    func body(content: Content) -> some View { let v = on ? lean.v : .zero
-        content.overlay { if on { RadialGradient(colors: [.white.opacity(v == .zero ? 0 : 0.2), .clear], center: UnitPoint(x: 0.5 + v.width * 0.5, y: 0.5 + v.height * 0.5), startRadius: 0, endRadius: 190).blendMode(.plusLighter).clipShape(RoundedRectangle(cornerRadius: 12, style: .continuous)).allowsHitTesting(false) } }
-            .rotation3DEffect(.degrees(Double(v.width) * 5), axis: (0, 1, 0), perspective: 0.5).rotation3DEffect(.degrees(Double(-v.height) * 4), axis: (1, 0, 0), perspective: 0.5)
-            .scaleEffect(on ? 1.08 : 1).shadow(color: .black.opacity(on ? 0.6 : 0.3), radius: on ? 26 : 8, y: on ? 16 : 4).animation(Motion.reach, value: v) } }
+/// Which one is in front, told by light alone, like opening the lens by a stop: whites come up, blacks stay black.
+private struct Lit: ViewModifier { let on: Bool; func body(content: Content) -> some View { content.colorMultiply(Color(white: on ? 1 : 0.62)).shadow(color: .black.opacity(0.3), radius: 8, y: 4).animation(Motion.reach, value: on) } }
 
 /// One episode as its picture. Without one it is a window onto the light of the series, with its number, or the day it comes out.
 private struct Still: View {

@@ -11,7 +11,7 @@ struct RootView: View {
         GeometryReader { g in   // the player lies directly below the browsing scene
             let h = g.size.height
             ZStack(alignment: .topLeading) {
-            Canvas(b: browser, f: finder, show: player.show, d: .shared, player: player, playFile: pick, play: start, again: again).offset(y: player.onStage && !player.show.on ? -h : 0).allowsHitTesting(!player.show.opened).transaction(value: player.show.on) { $0.animation = nil }.zIndex(player.show.on ? 1 : 0)   // during the opening, the film waits behind the page
+            Canvas(b: browser, f: finder, show: player.show, d: .shared, player: player, playFile: pick, play: start, again: again, goOn: goOn).offset(y: player.onStage && !player.show.on ? -h : 0).allowsHitTesting(!player.show.opened).transaction(value: player.show.on) { $0.animation = nil }.zIndex(player.show.on ? 1 : 0)   // during the opening, the film waits behind the page
             if player.visible { PlayerView(model: player) { player.leave() }.frame(width: g.size.width, height: h).offset(y: player.onStage ? 0 : h).transition(.identity).zIndex(0.5) }
             }
         }.ignoresSafeArea().clipShape(Rectangle().inset(by: -240)).frame(minWidth: 560, minHeight: 220).preferredColorScheme(.dark)
@@ -33,6 +33,11 @@ struct RootView: View {
     /// Back into something from the history: the same version, at the same place. If it can't be had any more, the film's page opens and says so.
     func again(_ v: Visit, _ at: Double) {
         var l = v.last; l.at = at; l.tries = 0; l.name = Self.name(v.title, v.episode); l.small = Self.small(v.title, v.episode); finder.guide.say(nil); Last.adopt(Diary.scene(v.id)); run(l, v.title, v.episode)
+    }
+    /// Continue on a film's page: the same version at the same place, through the same opening as any other film.
+    func goOn(_ v: Visit, _ t: Title) {
+        var l = v.last; l.at = v.at; l.tries = 0; let e = finder.episode ?? v.episode; l.name = Self.name(t, e); l.small = Self.small(t, e); finder.guide.say(nil); rescue(l, t, e); Preview.shared.carry(); player.show.begin(player)
+        if let h = l.hash { player.open(torrent: h, trackers: l.trackers, file: l.file, title: l.name, at: l.at) } else if let u = l.url { player.open(u, title: l.name, at: l.at) }; player.last = l; Diary.shared.begin(t, e); follow(t, e, l.kin)
     }
     private func run(_ l: Last, _ t: Title, _ e: Episode?) {
         Preview.shared.hold(); rescue(l, t, e)
@@ -102,6 +107,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     let player = PlayerModel(), browser = Browser(), finder = Finder(); var window: NSWindow!
     func applicationDidFinishLaunching(_ n: Notification) {
         _ = Lamp.shared   // gets the light ready in the background
+        Vault.setup()
         if let i = CommandLine.arguments.firstIndex(of: "--self-test"), CommandLine.arguments.count > i + 1 { SelfTest.run(player, CommandLine.arguments[i + 1]); return }
         window = (ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil ? TestWindow.self : NSWindow.self).init(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 780), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden; window.isReleasedWhenClosed = false; window.backgroundColor = .black; window.title = "AtmosCinema"; if ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil { window.title = "Test"; window.titleVisibility = .visible; NSApp.dockTile.badgeLabel = "Test" }   // so nobody takes a test window for the real app

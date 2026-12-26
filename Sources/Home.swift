@@ -2,7 +2,7 @@ import SwiftUI
 
 /// One continuous scene. Nothing fades: the camera travels over the wall and into films, and panels grow out of their buttons.
 struct Canvas: View {
-    @ObservedObject var b: Browser; @ObservedObject var f: Finder; @ObservedObject var show: Show; @ObservedObject var d: Diary; let player: PlayerModel; let playFile: (Title) -> Void, play: (Version, Title) -> Void, again: (Visit, Double) -> Void; @StateObject private var hand = Hand(); @StateObject private var more = Dossier()
+    @ObservedObject var b: Browser; @ObservedObject var f: Finder; @ObservedObject var show: Show; @ObservedObject var d: Diary; let player: PlayerModel; let playFile: (Title) -> Void, play: (Version, Title) -> Void, again: (Visit, Double) -> Void, goOn: (Visit, Title) -> Void; @StateObject private var hand = Hand(); @StateObject private var more = Dossier()
     var body: some View {
         GeometryReader { g in
             let s = g.size, still = player.visible, z = still ? b.room : s, side = b.side, page = CGSize(width: max(200, z.width - side), height: z.height), aside = b.place == .settings, open = b.inside, left = d.rest(f.episode?.id ?? b.open?.id), brief = f.quality && f.best != nil, series = b.open?.type == "series", foot = series ? Guide.base(s.height) : 84, most = s.height - foot - 236, low = most < 158, spare = low ? most + 130 : most, high = Versions.tall(f, spare), lift = brief ? low ? s.height + 60 : foot + 48 + high + 18 : foot + 58
@@ -19,7 +19,7 @@ struct Canvas: View {
                 Page(d: more, f: f, guide: f.guide, on: open && !show.on, size: z) { b.find(person: $0) }.offset(y: open && !show.dark ? 0 : z.height + 60).animation(Motion.travel, value: open).allowsHitTesting(open && !show.on && !f.quality).accessibilityHidden(!open)
                 if f.quality { Color.clear.contentShape(Rectangle()).onTapGesture { f.toggleQuality(false) } }   // click anywhere else to close
                 HStack(alignment: .bottom, spacing: 0) {
-                    Button(action: start) { Group { if !f.sources.isEmpty, let left { Resume(v: left) } else { Label(f.sources.isEmpty ? "Add an Add-on" : first, systemImage: f.sources.isEmpty ? "plus" : "play.fill") } }.font(.system(size: 15, weight: .semibold)).padding(.horizontal, 28).frame(minWidth: 130).frame(height: 36).foregroundStyle(.black).background(.white, in: Capsule()) }.buttonStyle(Press()).disabled(!f.sources.isEmpty && f.best == nil && !f.searching).contextMenu { if left != nil { Button("Play from the Beginning") { f.fresh = true; start() } } }.fixedSize().padding(.trailing, 12)
+                    Button(action: start) { Group { if !f.sources.isEmpty, let left { Resume(v: left) } else { Label(f.sources.isEmpty ? "Add an Add-on" : first, systemImage: f.sources.isEmpty ? "plus" : "play.fill") } }.font(.system(size: 15, weight: .semibold)).padding(.horizontal, 28).frame(minWidth: 130).frame(height: 36).foregroundStyle(.black).background(.white, in: Capsule()) }.buttonStyle(Press()).disabled(!f.sources.isEmpty && f.best == nil && !f.searching && known == nil).contextMenu { if left != nil { Button("Play from the Beginning") { f.fresh = true; start() } } }.fixedSize().padding(.trailing, 12)
                     ZStack(alignment: .bottomLeading) {
                         if !f.sources.isEmpty, f.best == nil, !f.searching { Text("No version found").font(.system(size: 13, weight: .medium)).opacity(0.8).frame(height: 36) }
                         Tune(f: f)
@@ -33,16 +33,23 @@ struct Canvas: View {
                 Brow(on: open && !show.on)
                 if !show.on, !show.dark { Names(b: b, size: z) }
                 Head(b: b, gone: show.dark || show.on); Dials(on: open && !show.on)
-                Sidebar(b: b, d: d, size: z, play: again)
+                Sidebar(b: b, d: d, size: z, play: again, page: visit)
                 if let p = b.problem { VStack(spacing: 12) { Text(p); Button("Try Again") { Task { await b.start() } } }.frame(maxWidth: .infinity, maxHeight: .infinity) }
             }.clipShape(Rectangle().inset(by: player.show.on ? -240 : 0)).environment(\.guide, f.guide).environment(\.specs, open ? f.best?.labels ?? [] : []).environment(\.scene, b.open.flatMap { b.tiles[$0.id]?.art }).onAppear { b.room = s; Preview.shared.room = s; f.go = start }.onChange(of: z) { _, n in b.room = n; Preview.shared.room = n }
-            .onChange(of: still || show.on ? nil : b.stage, initial: true) { _, t in if !still, !show.on { Preview.shared.want(t, page: b.inside) } }.onChange(of: open) { _, on in if on { Ride.shared.at.scrollTo(edge: .top); more.open(b.open); Preview.shared.want(b.stage, page: true) } else { Ride.shared.top() } }
+            .onChange(of: still || show.on ? nil : b.stage, initial: true) { _, t in if !still, !show.on { Preview.shared.want(t, page: b.inside) }; Warm.shared.want(t, page: b.inside, f) }.onChange(of: open) { _, on in Warm.shared.want(player.show.on || player.visible ? nil : b.stage, page: on, f); if on { Ride.shared.at.scrollTo(edge: .top); more.open(b.open); Preview.shared.want(b.stage, page: true) } else { Ride.shared.top() } }
             .onContinuousHover { if case .active(let p) = $0 { hand.edge(p, b) } else { hand.edge(nil, b) } }
         }.foregroundStyle(.white).task { if b.rows.isEmpty { await b.start() } }.onChange(of: b.open) { _, t in f.opened(t) }.onChange(of: f.best == nil) { _, none in if !none, f.eager, b.inside, !player.visible { start() } }
     }
     /// What Play will start, in words.
     private var first: String { guard b.open?.type == "series", let e = f.episode else { return "Play" }; let n = e.season ?? 0; return n == 0 ? "Play Special \(e.index)" : n == 1 && e.index == 1 ? "Play First Episode" : "Play S\(n), E\(e.index)" }
-    private func start() { if f.sources.isEmpty { b.turn(to: .settings) } else if f.best == nil { if f.searching { f.eager = true } } else if let v = f.best, let t = b.open { f.eager = false; f.toggleQuality(false); Ride.shared.top(); play(v, t) } }
+    /// The page of something unfinished, at the episode you were in.
+    private func visit(_ v: Visit) {
+        if b.open == v.title { if b.place == .settings { b.back() }; if let e = v.episode { f.guide.choose(e) }; return }
+        let wait = b.open != nil; f.want = v.episode?.id; b.turn(to: .history); Task { @MainActor in if wait { try? await Task.sleep(for: .milliseconds(420)) }; guard b.open == nil, b.place == .history else { return }; b.call(v.title) }   // the page before leaves first
+    }
+    /// Going on needs nobody's answer: which file it was is known, and most of what comes next is on this Mac.
+    private var known: Visit? { guard !f.fresh, f.chosen == nil, let v = d.rest(f.episode?.id ?? b.open?.id), let h = v.last.hash, !f.dead.contains(h) else { return nil }; return v }
+    private func start() { if !f.sources.isEmpty, let v = known, let t = b.open { f.eager = false; f.toggleQuality(false); Ride.shared.top(); goOn(v, t); return }; if f.sources.isEmpty { b.turn(to: .settings) } else if f.best == nil { if f.searching { f.eager = true } } else if let v = f.best, let t = b.open { f.eager = false; f.toggleQuality(false); Ride.shared.top(); play(v, t) } }
 }
 
 /// The strip waits below the window until a series is open.
@@ -174,7 +181,7 @@ struct Flow: View {
 /// The settings, as macOS draws them: the system's own grouped form with its switches and menus, dark like the rest of the app.
 struct SettingsPage: View {
     @ObservedObject var b: Browser; @ObservedObject var f: Finder; @ObservedObject var d: Diary; let size: CGSize, side: CGFloat
-    @AppStorage("glass") private var glass = "clear"; @AppStorage("picture") private var picture = "best"; @AppStorage("memory") private var memory = 256; @AppStorage("history") private var history = true; @AppStorage("previews") private var previews = true
+    @AppStorage("glass") private var glass = "clear"; @AppStorage("picture") private var picture = "best"; @AppStorage("memory") private var memory = 256; @AppStorage(Vault.key) private var kept = -1; @AppStorage("history") private var history = true; @AppStorage("previews") private var previews = true
     @AppStorage("range", store: Taste.store) private var range = "hdr"; @AppStorage("space", store: Taste.store) private var space = "full"; @AppStorage("audioLanguage") private var speech = ""; @AppStorage("textLanguage") private var text = ""
     /// Yours first, then the most common ones. A language already in use is always in the list.
     private func languages(_ now: String) -> [String] { var out: [String] = []; for l in Locale.preferredLanguages + [now, "en", "es", "fr", "de", "it", "pt", "hi", "ja", "ko", "zh", "ar", "ru"] where !l.isEmpty && !out.contains(where: { Track.same($0, l) }) { out.append(l) }; return out }
@@ -195,6 +202,10 @@ struct SettingsPage: View {
                     language("Spoken language", "Original", $speech); language("Subtitles", "Off", $text)
                 }
                 Section { AddOns(f: f) } header: { Text("Add-ons") } footer: { if !f.note.isEmpty { Text(f.note).foregroundStyle(.secondary) } }
+                Section {
+                    Picker("Keep on this Mac", selection: $kept) { Text("Automatic").tag(-1); Divider(); ForEach([5, 10, 20, 50, 100, 200], id: \.self) { Text("Up to \($0) GB").tag($0) }; Divider(); Text("Nothing").tag(0) }.onChange(of: kept) { _, _ in Vault.setup() }
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in let h = Vault.held, m = Vault.limit; HStack { Text(kept == 0 && h == 0 ? "Off" : "\(h.formatted(.byteCount(style: .file))) used of \(m.formatted(.byteCount(style: .file)))").monospacedDigit().foregroundStyle(.secondary); Spacer(); Button("Clear") { DispatchQueue.global(qos: .userInitiated).async { Vault.clear() } }.disabled(h == 0) } }
+                } header: { Text("Films") } footer: { Text("What you have loaded doesn't load again. Films you have seen go first, and 4 GB of the disk always stay free.").foregroundStyle(.secondary) }
                 Section("History") { Toggle(isOn: $history) { Text("Remember what I watch"); Text("Kept only on this Mac.") } }
                 Section { Picker("Glass", selection: $glass) { Text("Clear").tag("clear"); Text("Same as macOS").tag("system") }
                     Picker("Memory for streaming", selection: $memory) { Text("128 MB").tag(128); Text("256 MB").tag(256); Text("512 MB").tag(512) }

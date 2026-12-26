@@ -49,7 +49,7 @@ struct Backing: NSViewRepresentable {
 
 /// One surface with two shapes. On the left it is a sidebar as macOS 27 draws it: from edge to edge, in the Mac's own material, with the films running on beneath it, and in the sizes of Apple's TV app. Asked to, it rolls up and flows to the top, where Home opens into the kinds of films there are. Nothing is exchanged: every sign travels to its other place.
 struct Sidebar: View {
-    @ObservedObject var b: Browser; @ObservedObject var d: Diary; let size: CGSize, play: (Visit, Double) -> Void
+    @ObservedObject var b: Browser; @ObservedObject var d: Diary; let size: CGSize, play: (Visit, Double) -> Void, page: (Visit) -> Void
     @FocusState private var typing: Bool
     static let wide: CGFloat = 220, bar: CGFloat = 40, row: CGFloat = 32, first: CGFloat = 68
     static let places = [("Search", "magnifyingglass"), ("Home", "house"), ("History", "clock"), ("Settings", "gearshape")]
@@ -102,23 +102,24 @@ struct Sidebar: View {
     private func watching(_ side: Bool) -> some View {
         let y = Self.first + Self.row * 4 + 10, n = min(5, max(0, Int((size.height - y - 40) / 54)))
         return VStack(alignment: .leading, spacing: 0) {
-            if !open.isEmpty, n > 0 { Text("Continue Watching").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.5)).padding(.leading, 20).frame(height: 24); ForEach(open.prefix(n)) { v in Rest(v: v) { play(v, $0) } remove: { d.remove(v) } } }
+            if !open.isEmpty, n > 0 { Text("Continue Watching").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.5)).padding(.leading, 20).frame(height: 24); ForEach(open.prefix(n)) { v in Rest(v: v) { play(v, $0) } page: { page(v) } remove: { d.remove(v) } } }
         }.frame(width: Self.wide, alignment: .leading).offset(y: side ? y : 70).allowsHitTesting(side).accessibilityHidden(!side)
     }
 }
 
-/// One film or series you are in the middle of: its picture with the place you left, and its name.
+/// One film or series you are in the middle of: its picture with the place you left, and its name. The line opens its page; only the play sign goes straight on.
 struct Rest: View {
-    let v: Visit, play: (Double) -> Void, remove: () -> Void; @StateObject private var box = ImageBox(); @StateObject private var hand = Hand()
+    let v: Visit, play: (Double) -> Void, page: () -> Void, remove: () -> Void; @StateObject private var box = ImageBox(); @StateObject private var hand = Hand(); @StateObject private var sign = Hand()
     var body: some View {
-        Button { play(v.at) } label: { HStack(spacing: 10) {
+        Button(action: page) { HStack(spacing: 10) {
             ZStack(alignment: .bottomLeading) { Color(white: 0.2); if let i = box.image { Image(decorative: i, scale: 2).resizable().scaledToFill().frame(width: 68, height: 40).clipped() }; LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .center, endPoint: .bottom)
-                ZStack(alignment: .leading) { Capsule().fill(.white.opacity(0.35)); Capsule().fill(.white).frame(width: max(3, 58 * v.share)) }.frame(width: 58, height: 3).padding(5)
-                Image(systemName: "play.fill").font(.system(size: 15)).shadow(color: .black.opacity(0.6), radius: 4).frame(width: 68, height: 40).offset(y: hand.on ? 0 : 44) }.frame(width: 68, height: 40).clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                ZStack(alignment: .leading) { Capsule().fill(.white.opacity(0.35)); Capsule().fill(.white).frame(width: max(3, 58 * v.share)) }.frame(width: 58, height: 3).padding(5) }.frame(width: 68, height: 40).clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
             VStack(alignment: .leading, spacing: 2) { Text(v.title.name).font(.system(size: 13)).lineLimit(1); Text(v.episode.map { "S\($0.season ?? 0), E\($0.index)" } ?? "\(Past.words(v.long - v.at)) left").font(.system(size: 11)).monospacedDigit().foregroundStyle(.white.opacity(0.55)).lineLimit(1) }
             Spacer(minLength: 0)
-        }.padding(.leading, 20).padding(.trailing, 10).frame(width: Sidebar.wide, height: 54).contentShape(Rectangle()) }.buttonStyle(Press(deep: 0.98)).onHover { h in withAnimation(Motion.reach) { hand.on = h } }
-            .contextMenu { Button("Play from the Beginning") { play(0) }; Button("Remove from History") { remove() } }.accessibilityLabel("Continue \(v.headline), \(v.title.name)").task(id: v.title.background) { await box.load(v.title.background, 220, clear: false) }
+        }.padding(.leading, 20).padding(.trailing, 10).frame(width: Sidebar.wide, height: 54).contentShape(Rectangle()) }.buttonStyle(Press(deep: 0.98))
+            .overlay(alignment: .leading) { Button { play(v.at) } label: { Image(systemName: "play.fill").font(.system(size: 15)).shadow(color: .black.opacity(0.6), radius: 4).scaleEffect(sign.on ? 1.25 : 1).frame(width: 34, height: 34).contentShape(Circle()) }.buttonStyle(Press()).onHover { h in withAnimation(Motion.reach) { sign.on = h } }.help("Continue").offset(y: hand.on ? 0 : 44).frame(width: 68, height: 40).clipped().allowsHitTesting(hand.on).padding(.leading, 20).accessibilityHidden(true) }
+            .onHover { h in withAnimation(Motion.reach) { hand.on = h } }
+            .contextMenu { Button("Continue") { play(v.at) }; Button("Play from the Beginning") { play(0) }; Button("Remove from History") { remove() } }.accessibilityLabel("\(v.title.name), \(v.headline)").accessibilityAction(named: "Continue") { play(v.at) }.task(id: v.title.background) { await box.load(v.title.background, 220, clear: false) }
     }
 }
 

@@ -43,7 +43,7 @@ enum Parts {
 
 /// Another episode, got ready out of sight: its file read, its first seconds in memory, a player standing on its first picture, and that picture already prepared for the lens. It holds little, and goes without a trace when it isn't wanted.
 @MainActor final class Ahead {
-    let title: Title, episode: Episode; private(set) var last: Last?, stream: Torrent?, media: Media?, engine: Engine?, link: URL?, item: AVPlayerItem?, eye: AVPlayerItemVideoOutput?, view: Vista?, at = 0.0, long = 0.0
+    let title: Title, episode: Episode; private(set) var last: Last?, stream: Torrent?, kept: Kept?, media: Media?, engine: Engine?, link: URL?, item: AVPlayerItem?, eye: AVPlayerItemVideoOutput?, view: Vista?, at = 0.0, long = 0.0
     let q = AVPlayer(); private(set) var ready = false, failed: String?, taken = false, looked = false, loading = false; private var work: Task<Void, Never>?, find: Task<Version?, Never>; private let asked = Date()
     static let trace = ProcessInfo.processInfo.environment["TEST_PART"] == "onward"
     init(_ t: Title, _ e: Episode, find f: @escaping () async -> Version?) { title = t; episode = e; q.volume = 0; q.automaticallyWaitsToMinimizeStalling = false; find = Task { await f() } }
@@ -53,7 +53,7 @@ enum Parts {
         work = Task { @MainActor [weak self] in do { try await self?.prepare() } catch is CancellationError {} catch { if let self, !self.taken, !Task.isCancelled { self.failed = "This episode couldn't be loaded." } }; if let self, Self.trace { print(String(format: "ahead: E%d ", self.episode.index) + (self.ready ? "ready" : self.failed ?? "let go") + String(format: " after %.2f s, from %.2f, %d MB", -self.asked.timeIntervalSinceNow, self.at, (self.engine?.bufferedBytes ?? 0) >> 20)) } } }
     private func prepare() async throws {
         guard await look(), let l = last else { return }; try Task.checkCancellation(); var source = l.url ?? ""
-        if let h = l.hash { let s = Torrent(h, l.trackers, l.file, room: 48); stream = s; let began = Date(); while s.status.state == 0 { try await Task.sleep(for: .milliseconds(100)); if -began.timeIntervalSinceNow > 30 { throw Failure("") } }; if s.status.state == 2 { throw Failure("") }; source = s.url }
+        if let h = l.hash { let s = Torrent(h, l.trackers, l.file, room: 48); stream = s; let began = Date(); while s.status.state == 0 { try await Task.sleep(for: .milliseconds(100)); if -began.timeIntervalSinceNow > 30 { throw Failure("") } }; if s.status.state == 2 { throw Failure("") }; source = s.url } else if let k = await Kept.open(source) { try Task.checkCancellation(); kept = k; source = k.url }
         let i: AVPlayerItem, size: CGSize, wide: Bool
         if source.hasPrefix("http"), let u = URL(string: source), ["mp4", "m4v", "mov", "m3u8"].contains(u.pathExtension.lowercased()), let a = await PlayerModel.readable(u) { link = u; i = AVPlayerItem(asset: a); let t = try? await a.loadTracks(withMediaType: .video).first; size = (try? await t?.load(.naturalSize)) ?? CGSize(width: 1920, height: 1080); wide = ((try? await a.loadTracks(withMediaCharacteristic: .containsHDRVideo)) ?? []).isEmpty == false; long = ((try? await a.load(.duration)) ?? .zero).seconds }
         else { let m = try await Media.open(source); try Task.checkCancellation(); let e = Engine(m, limit: stream == nil ? 160 << 20 : 48 << 20); media = m; engine = e; long = m.duration; at = l.at > 5 && l.at < long - 30 ? l.at - 2 : 0; i = AVPlayerItem(url: try await e.start(at: at)); size = CGSize(width: m.width, height: m.height); wide = m.range != "SDR" || m.dolbyVision == 5 }
@@ -75,7 +75,7 @@ enum Parts {
     /// Not wanted any more, while the picture is already on its way there.
     func callOff() { if !taken { off = true; failed = "" } }; private(set) var off = false
     func take() { taken = true; work?.cancel(); work = nil; stream?.room(nil) }
-    func drop() { guard !taken else { return }; taken = true; work?.cancel(); find.cancel(); q.replaceCurrentItem(with: nil); view = nil; let e = engine, s = stream; engine = nil; stream = nil; DispatchQueue.global(qos: .utility).async { e?.stop(); s?.close() }; if Self.trace { print("ahead: E\(episode.index) dropped") } }
+    func drop() { guard !taken else { return }; taken = true; work?.cancel(); find.cancel(); q.replaceCurrentItem(with: nil); view = nil; let e = engine, s = stream; engine = nil; stream = nil; kept = nil; DispatchQueue.global(qos: .utility).async { e?.stop(); s?.close() }; if Self.trace { print("ahead: E\(episode.index) dropped") } }
 }
 
 /// What comes next, inside the player: parts to pass over, the next episode, and any other one you choose.

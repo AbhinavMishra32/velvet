@@ -63,9 +63,23 @@ final class Voice {
     }
     /// Ready for a sound that has nothing to do with the last one.
     func clear() { waiting = []; unit.reset(); skip = Int((unit.auAudioUnit.latency * 48000).rounded(.down)) }
-    /// Everything around the voices: music, room, weather. A trace of the voices stays, and more of them where there is nothing else.
-    func around(_ l: [Float], _ r: [Float]) -> ([Float], [Float]) { clear(); let v = lift(zip(l, r).map { ($0 + $1) / 2 }); guard v.count > 48000 else { return (l, r) }; return Self.blend(v.indices.map { l[$0] - v[$0] }, v.indices.map { r[$0] - v[$0] }, v) }
-    static func blend(_ l: [Float], _ r: [Float], _ v: [Float]) -> ([Float], [Float]) { let n = min(l.count, r.count, v.count); var a: Float = 0, b: Float = 0; for i in stride(from: 0, to: n, by: 3) { a += l[i] * l[i] + r[i] * r[i]; b += 2 * v[i] * v[i] }; let k: Float = a < b * 0.004 ? 0.5 : 0.1; return ((0..<n).map { l[$0] + v[$0] * k }, (0..<n).map { r[$0] + v[$0] * k }) }
+    /// Everything around the voices: music, room, weather.
+    func around(_ l: [Float], _ r: [Float]) -> ([Float], [Float]) { clear(); let v = lift(zip(l, r).map { ($0 + $1) / 2 }); guard v.count > 48000 else { return (l, r) }; return Self.still(v.indices.map { l[$0] - v[$0] }, v.indices.map { r[$0] - v[$0] }, v) }
+    /// Taking a voice out leaves its echo in the room, and stretched, that is what sounds like a ghost. So the moments between the words are joined into one, and only those are used. Where somebody talks without a pause, what is left under the words is turned down instead.
+    static func still(_ l: [Float], _ r: [Float], _ v: [Float]) -> ([Float], [Float]) {
+        let n = min(l.count, r.count, v.count), w = 2400, m = n / w; guard m > 8 else { return (l, r) }; var a = [Float](repeating: 0, count: m), b = a
+        for k in 0..<m { for i in stride(from: k * w, to: (k + 1) * w, by: 2) { a[k] += l[i] * l[i] + r[i] * r[i]; b[k] += 2 * v[i] * v[i] } }; let top = b.max()!, said = (0..<m).map { b[$0] > a[$0] * 0.3 && b[$0] > top * 0.003 && b[$0] > 0.0012 }
+        let talk = (0..<m).map { k in (max(0, k - 5)...min(m - 1, k + 2)).contains { said[$0] } }; guard talk.contains(true) else { return (Array(l[0..<n]), Array(r[0..<n])) }   // a voice hangs in the room for a moment after the word
+        var runs: [Range<Int>] = [], k = 0; while k < m { if talk[k] { k += 1; continue }; let from = k; while k < m, !talk[k] { k += 1 }; if k - from >= 6 { runs.append(from * w..<k * w) } }
+        if runs.reduce(0, { $0 + $1.count }) >= 96000 { var x: [Float] = [], y = x; for q in runs { let c = min(3600, x.count); let o = x.count - c; for i in 0..<c { let f = Float(i) / Float(c), g = cos(.pi / 2 * f), h = sin(.pi / 2 * f); x[o + i] = x[o + i] * g + l[q.lowerBound + i] * h; y[o + i] = y[o + i] * g + r[q.lowerBound + i] * h }; x += l[(q.lowerBound + c)..<q.upperBound]; y += r[(q.lowerBound + c)..<q.upperBound] }; return (x, y) }
+        var x = Array(l[0..<n]), y = Array(r[0..<n]), g: Float = 1; for i in 0..<n { let z = min(m - 1, i / w), to: Float = talk[z] ? 0.25 : 1; g += (to - g) * 0.0006; x[i] *= g; y[i] *= g }; return (x, y)
+    }
+    /// Knocks, clicks and claps are taken down to the level around them. Stretched and repeated they would tick like a broken record. Found by how suddenly it gets louder than it just was, not by how loud it is, so music keeps its shape.
+    static func soften(_ l: inout [Float], _ r: inout [Float]) -> Int {
+        let w = 96, m = min(l.count, r.count) / w; guard m > 200 else { return 0 }; var e = [Float](repeating: 0, count: m); for k in 0..<m { var p: Float = 0; for i in k * w..<(k + 1) * w { p = max(p, abs(l[i]), abs(r[i])) }; e[k] = p }   // steps of two thousandths of a second
+        var g = [Float](repeating: 1, count: m), hits = 0, last = -100; for k in 0..<m { var near = Array(e[max(0, k - 45)..<max(1, k - 3)]) + Array(e[min(m - 1, k + 30)..<min(m, k + 75)]); near.sort(); let calm = max(0.002, near[near.count * 6 / 10]); if e[k] > calm * 2.4 { g[k] = calm * 1.3 / e[k]; if k - last > 20 { hits += 1 }; last = k } }
+        guard hits > 0 else { return 0 }; let held = (0..<m).map { k in g[max(0, k - 3)...min(m - 1, k + 3)].min()! }; var x: Float = 1; for k in 0..<m { let to = held[k], from = x; x += (to - x) * (to < x ? 0.7 : 0.12); for i in 0..<w { let z = from + (x - from) * Float(i) / Float(w); l[k * w + i] *= z; r[k * w + i] *= z } }; return hits
+    }
     func lift(_ x: [Float]) -> [Float] {
         waiting += x; var v: [Float] = []; v.reserveCapacity(waiting.count)
         while waiting.count >= Self.step { guard (try? engine.renderOffline(AVAudioFrameCount(Self.step), to: out)) == .success else { break }; let n = Int(out.frameLength), k = min(skip, n); skip -= k; v.append(contentsOf: UnsafeBufferPointer(start: out.floatChannelData![0] + k, count: n - k)) }
@@ -81,7 +95,7 @@ final class Tape {
     final class Deck { fileprivate var l: [Float] = [], r: [Float] = [], v: [Float] = [], voice: Voice?, start = 0.0, end = 0.0, plain = false, began = -1.0, pos = 0.0, said = 0.0, set = false, over = false, freed = -1.0, fade = 0.9, a = 0.0, b = 0.0, c = 0.0, d = 0.0; fileprivate let rising: Bool, film: () -> Double, lock: NSLock; private var heldL: [Float] = [], heldR: [Float] = [], first = true, centre = false
         fileprivate init(_ up: Bool, _ lock: NSLock, _ film: @escaping () -> Double) { rising = up; self.lock = lock; self.film = film; l.reserveCapacity(48000 * 6); r.reserveCapacity(48000 * 6); v.reserveCapacity(48000 * 6) }
         /// Everything collected so far, without the voices.
-        func all() -> ([Float], [Float])? { guard let (a, b, c) = lock.withLock({ min(l.count, r.count, v.count) > 105600 ? (l, r, v) : nil }) else { return nil }; return Voice.blend(a, b, c) }
+        func all() -> ([Float], [Float])? { guard let (a, b, c) = lock.withLock({ min(l.count, r.count, v.count) > 105600 ? (l, r, v) : nil }) else { return nil }; return Voice.still(a, b, c) }
         /// How much sound is here from a moment on.
         func reserve(_ t: Double) -> Double { lock.withLock { l.isEmpty || t < start - 0.05 ? 0 : start + Double(l.count) / 48000 - t } }
         var running: Bool { lock.withLock { began >= 0 && !over } }

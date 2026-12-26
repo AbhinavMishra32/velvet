@@ -1,8 +1,8 @@
 #!/bin/zsh
 # Builds build/AtmosCinema.app without Xcode. Fails if the app would need anything outside itself or macOS.
 set -e; cd "${0:A:h}"; APP=${OUT:-build/AtmosCinema.app}; A=$APP/Contents; mkdir -p "$A/MacOS" "$A/Resources" "$A/Helpers" build/obj
-[[ build/obj/stream.o -nt Engine/stream.cpp && build/obj/stream.o -nt Engine/stream.h ]] || clang++ $(cat Engine/flags) -std=c++20 -w -IEngine/include -I/opt/homebrew/opt/boost/include -I/opt/homebrew/opt/openssl@4/include -c Engine/stream.cpp -o build/obj/stream.o
-swiftc -O -swift-version 5 -target arm64-apple-macos26.0 -import-objc-header Engine/stream.h Sources/*.swift build/obj/stream.o Engine/lib/libtorrent-ac.a Engine/lib/libssl.a Engine/lib/libcrypto.a -lc++ -framework SystemConfiguration -framework CoreFoundation -framework Security -Xlinker -dead_strip -o "$A/MacOS/AtmosCinema"
+[[ build/obj/stream.o -nt Engine/stream.cpp && build/obj/stream.o -nt Engine/stream.h && build/obj/stream.o -nt Engine/vault.hpp ]] || clang++ $(cat Engine/flags) -std=c++20 -w -IEngine/include -I/opt/homebrew/opt/boost/include -I/opt/homebrew/opt/openssl@4/include -c Engine/stream.cpp -o build/obj/stream.o
+swiftc -O -swift-version 5 -target arm64-apple-macos26.0 -import-objc-header Engine/stream.h Sources/*.swift build/obj/stream.o Engine/lib/libtorrent-ac.a Engine/lib/libssl.a Engine/lib/libcrypto.a -lc++ -lcurl -lz -framework SystemConfiguration -framework CoreFoundation -framework Security -Xlinker -dead_strip -o "$A/MacOS/AtmosCinema"
 [ -n "$KEEP" ] || strip -x "$A/MacOS/AtmosCinema"; cp -R Resources/* "$A/Resources/"; cp Engine/bin/ffmpeg Engine/bin/ffprobe "$A/Helpers/"
 cat > "$A/Info.plist" <<'P'
 <?xml version="1.0" encoding="UTF-8"?><!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">

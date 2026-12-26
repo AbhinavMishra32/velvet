@@ -130,12 +130,12 @@ final class PlayerModel: ObservableObject {
     var gaveUp: ((String, Bool) -> Void)?
     private var leaving = false   // once you go back, nothing may start or restart the sound
     func fail(_ s: String) { guard !leaving else { return }; if let g = gaveUp { gaveUp = nil; let was = ready; MainActor.assumeIsolated { leave(plain: true) }; g(s, was); return }   // no error screen: back to the film's page, which says why
-        load?.cancel(); meter?.cancel(); if !ready { engine?.stop(); engine = nil; stream?.close(); stream = nil }; error = s; controls = true }
+        load?.cancel(); meter?.cancel(); if !ready { engine?.stop(); engine = nil; stream?.close(); stream = nil; cellar = nil }; error = s; controls = true }
     @MainActor private func stage(_ t: String) { let keep = onStage; close(); visible = true; title = t; leaving = false; if keep || show.on { onStage = true; return }; Task { @MainActor in try? await Task.sleep(for: .milliseconds(30)); withAnimation(Motion.travel) { onStage = true } } }
     @MainActor func open(_ source: String, title: String, autoplay: Bool = true, at: Double = 0) {
         stage(title); begin = at; if !show.on { recall() }; loaded = 0.12; let began = Date(); Task { @MainActor [weak self] in try? await Task.sleep(for: .seconds(1)); if let self, !self.ready, self.error == nil, self.stream == nil, self.visible, self.progress.isEmpty, -began.timeIntervalSinceNow < 2 { self.progress = "Opening your \(self.thing)" } }   // words only when it takes a moment
         meter = Task { @MainActor [weak self] in while !Task.isCancelled { guard let self else { return }; self.net.stall(self.ready && (self.seeking && !self.nipping || self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate)); self.gather(0); try? await Task.sleep(for: .milliseconds(self.net.waiting ? 200 : 400)) } }
-        load = Task { @MainActor in do { try await prepare(source, autoplay) } catch is CancellationError {} catch { if !Task.isCancelled { fail(error.localizedDescription) } } }
+        load = Task { @MainActor in do { let k = await Kept.open(source); try Task.checkCancellation(); cellar = k; try await prepare(k?.url ?? source, autoplay) } catch is CancellationError {} catch { if !Task.isCancelled { fail(error.localizedDescription) } } }
     }
     /// The film really moves, or waits because you paused it.
     @MainActor var rolling: Bool { ready && (clock > (begin > 5 ? begin - 2 : 0) + 0.03 && player.timeControlStatus == .playing || player.timeControlStatus == .paused && !playing) }
@@ -171,9 +171,11 @@ final class PlayerModel: ObservableObject {
         Lamp.shared.prepare(i, exact: false) { v in MainActor.assumeIsolated { guard self.reopening, !self.ready, self.visible, !self.leaving else { return }; self.net.left = v; self.net.recall = true } } } }
     @MainActor private func recalled() { guard reopening else { return }; let mine = turn, at = clock; Task { @MainActor [weak self] in let from = Date(); while let self, self.turn == mine, self.visible, self.clock < at + 0.03, -from.timeIntervalSinceNow < 20 { try? await Task.sleep(for: .milliseconds(15)) }
         guard let self, self.turn == mine, self.visible else { return }; if self.net.recall { let v = await self.see(); if self.turn == mine { self.net.ahead = v } }; self.net.recall = false; try? await Task.sleep(for: .milliseconds(700)); self.reopening = false } }
-    /// Streams a torrent through memory. Nothing is written to disk.
+    /// The film's link, read through what is kept on this Mac.
+    private var cellar: Kept?
+    /// Streams a torrent. What has arrived stays on this Mac, see `Vault`.
     @MainActor func open(torrent hash: String, trackers: [String], file: Int?, title: String, autoplay: Bool = true, at: Double = 0) {
-        stage(title); begin = at; if !show.on { recall() }; let s = Torrent(hash, trackers, file); stream = s; progress = "Connecting"
+        stage(title); begin = at; if !show.on { recall() }; let s = Warm.shared.take(hash, file) ?? Torrent(hash, trackers, file); stream = s; progress = "Connecting"
         load = Task { @MainActor in
             do {
                 let began = Date(); var st = s.status
@@ -271,7 +273,7 @@ final class PlayerModel: ObservableObject {
         }
     }
     @MainActor func close() {
-        drop(); Swell.shared.end(); load?.cancel(); meter?.cancel(); player.pause(); player.replaceCurrentItem(with: nil); watch = nil; engine?.stop(); engine = nil; stream?.close(); stream = nil
+        drop(); Swell.shared.end(); load?.cancel(); meter?.cancel(); player.pause(); player.replaceCurrentItem(with: nil); watch = nil; engine?.stop(); engine = nil; stream?.close(); stream = nil; cellar = nil
         unnip(); glimpse?.cancel(); glimpsing = -1; voice?.cancel(); voice = nil; resting?.cancel(); resting = nil; base = nil;  Tape.shared.free(0.15); reopening = false; Tape.shared.drop(wind); wind = nil; gone?.finish(); gone = nil; MainActor.assumeIsolated { Diary.shared.end() }; last = nil; next = nil; soon = nil; small = ""; begin = 0; fader.reset(); turn += 1; net.reset(); visible = false; onStage = false; ready = false; error = nil; time = 0; duration = 0; sound = ""; picture = ""; objects = 0; tray = .none; audios = []; texts = []; found = []; audio = nil; text = nil; looking = false; problem = ""; direct = false; asked = false; swapping = false; groups = [:]; fetch?.cancel(); captions.clear(); captions.shift = 0; progress = ""; detail = ""; loaded = 0; past = nil; left = nil; forget?.cancel(); crop = 0; target = nil; seeking = false; resume = false; player.automaticallyWaitsToMinimizeStalling = true
     }
     @MainActor func explain(_ s: String, title: String) { close(); visible = true; self.title = title; error = s; Task { @MainActor in try? await Task.sleep(for: .milliseconds(30)); withAnimation(Motion.travel) { onStage = true } } }
@@ -300,8 +302,8 @@ final class PlayerModel: ObservableObject {
     }
     private static func fitted(_ i: CGImage, _ a: Double) -> CGImage { let w = Double(i.width), h = Double(i.height); guard abs(w / h / a - 1) > 0.005 else { return i }; let cw = min(w, h * a), ch = min(h, w / a); return i.cropping(to: CGRect(x: (w - cw) / 2, y: (h - ch) / 2, width: cw, height: ch)) ?? i }   // only what the film covers
     /// A few seconds of the film's own sound, out of memory. Empty when it isn't there: nothing waits for it.
-    private func taste(_ a: Double, _ b: Double) async -> [([Float], [Float], Double)] {
-        guard let e = engine else { return [] }; final class Once { let l = NSLock(); var c: CheckedContinuation<[([Float], [Float], Double)], Never>?; func give(_ x: [([Float], [Float], Double)]) { l.withLock { c?.resume(returning: x); c = nil } } }; let o = Once()
+    private func taste(_ a: Double, _ b: Double, of other: Engine? = nil) async -> [([Float], [Float], Double)] {
+        guard let e = other ?? engine else { return [] }; final class Once { let l = NSLock(); var c: CheckedContinuation<[([Float], [Float], Double)], Never>?; func give(_ x: [([Float], [Float], Double)]) { l.withLock { c?.resume(returning: x); c = nil } } }; let o = Once()
         return await withCheckedContinuation { c in o.c = c; DispatchQueue.global().asyncAfter(deadline: .now() + 0.35) { o.give([]) }
             e.sound(from: a, to: b, wait: false) { d in DispatchQueue.global(qos: .userInteractive).async { guard let ear = Ear(e.head) else { return o.give([]) }; var l: [Float] = [], r = l; for x in d { guard let (_, p) = ear.hear(x, from: a, to: b), let c = p.floatChannelData else { continue }; let n = Int(p.frameLength), wide = p.format.channelCount >= 6; for i in 0..<n { let m = wide ? (c[2][i] * 0.2) : 0; l.append(c[0][i] + m + (wide ? c[4][i] * 0.7071 : 0)); r.append(c[min(1, Int(p.format.channelCount) - 1)][i] + m + (wide ? c[5][i] * 0.7071 : 0)) } }; o.give(l.isEmpty ? [] : [(l, r, 48000)]) } } }
     }
@@ -473,7 +475,7 @@ final class PlayerModel: ObservableObject {
         handed = false; seeking = true; MainActor.assumeIsolated { if net.recall { net.recall = false }; if reopening { reopening = false } }; if player.timeControlStatus != .paused { resume = true }
         MainActor.assumeIsolated { resting?.cancel(); resting = nil; drop(); if !busy { net.running = true; net.way = t < now ? -1 : 1 }; let other = here ? nil : twin(near: now), drift = resume && net.running && (other != nil || !hop), gap = busy && fader.silent || !resume ? 0 : here ? 0.09 : 0.12
             travel(to: t, mine, here: here && hop, hop: hop); gone?.glide(to: 0, over: 0.15); if drift { voice?.cancel(); voice = nil; if hop { fader.glide(to: 0, over: 0.5) } else { fader.sink(over: other == nil ? 0.6 : 1.25); if !busy, let e = engine, let tb = player.currentItem?.timebase { let f = fader; Tape.shared.leave(e, at: now, { CMTimebaseGetTime(tb).seconds }) { f.glide(to: 0, over: 0.07) } } } } else if !busy || net.running { hush(gap) }
-            Tape.shared.drop(wind); wind = nil; if !hop, resume, let e = engine, let i = other ?? player.currentItem { wind = Tape.shared.arrive(e, at: t) { i.timebase.map { CMTimebaseGetTime($0).seconds } ?? t } }; if let other { send(other, to: t, mine, hop: hop) }; if !hop, resume { sing(mine, from: now, back: t < now) }
+            Tape.shared.drop(wind); wind = nil; if !hop, resume, let e = engine, let i = other ?? player.currentItem { wind = Tape.shared.arrive(e, at: t) { i.timebase.map { CMTimebaseGetTime($0).seconds } ?? t } }; if let other { send(other, to: t, mine, hop: hop) }; if !hop, resume { sing(mine, from: now, to: t, back: t < now) }
             // Fetching has already begun. Meanwhile the old scene comes to rest on a frame, instead of being cut off. From there the parallax carries the movement on
             Task { @MainActor [weak self] in let from = Date(); if gap > 0, !drift { try? await Task.sleep(for: .seconds(gap)) }
                 while drift, let self, mine == self.turn, self.visible, !self.leaving, self.net.running, -from.timeIntervalSinceNow < (other == nil ? 0.6 : 0.45) { try? await Task.sleep(for: .milliseconds(15)) }
@@ -481,11 +483,15 @@ final class PlayerModel: ObservableObject {
                 guard let self, mine == self.turn, self.visible, !self.leaving, self.seeking else { return }; if self.partner != nil { self.handed = true; return }   // the old scene plays on under the blur until the new one takes over
                 self.net.running = false; self.go(to: t, mine, hop: hop) } }
     }
+    /// The new place is heard before it is seen: up to ten seconds of what surrounds it, best from just before the moment you go to, otherwise from there on, as soon as enough of it has arrived.
+    @MainActor private func listen(ahead t: Double, _ on: @escaping () -> Bool) { Task { @MainActor [weak self] in var had = 0.0, tries = 0; while on(), had < 7, tries < 80 { guard let self else { return }; tries += 1
+        if had == 0, let x = await self.taste(max(0, t - 10), t).first, Double(x.0.count) > 4 * x.2 { had = 10; if on() { Swell.shared.room(x) }; return }
+        if let x = await self.taste(t, t + 10).first { let s = Double(x.0.count) / x.2; if s > (had == 0 ? 1.3 : max(had * 2, 5)) { had = s; if on() { Swell.shared.room(x) } } }; try? await Task.sleep(for: .milliseconds(had == 0 ? 90 : 400)) } } }
     /// The sound of a far jump: what was just heard turns into what is heard next, in step with the lens.
-    @MainActor private func sing(_ mine: Int, from was: Double, back: Bool) {
+    @MainActor private func sing(_ mine: Int, from was: Double, to t: Double, back: Bool) {
         guard direct || engine != nil, !Motion.calm, !player.isMuted || Tape.test else { return }; let next = wind, old = direct ? player.currentItem : nil
-        Task { @MainActor [weak self] in guard let own = old != nil ? Swell.shared.heard(old).map({ [$0] }) : await self?.taste(max(0, was - 5), was), !own.isEmpty else { return }; let from = Date(); while let self, self.turn == mine, self.visible, !self.net.lit, self.net.travelling || self.seeking, -from.timeIntervalSinceNow < 1.5 { try? await Task.sleep(for: .milliseconds(8)) }
-            guard let self, self.turn == mine, self.visible, !self.leaving, self.net.lit else { return }; Swell.shared.begin(home: false, film: own, jump: true, back: back); var met = false
+        Task { @MainActor [weak self] in guard let own = old != nil ? Swell.shared.heard(old).map({ [$0] }) : await self?.taste(max(0, was - 10), was), !own.isEmpty else { return }; let from = Date(); while let self, self.turn == mine, self.visible, !self.net.lit, self.net.travelling || self.seeking, -from.timeIntervalSinceNow < 1.5 { try? await Task.sleep(for: .milliseconds(8)) }
+            guard let self, self.turn == mine, self.visible, !self.leaving, self.net.lit else { return }; Swell.shared.begin(home: false, film: own, jump: true, back: back); var met = false; self.listen(ahead: t) { [weak self] in self.map { $0.turn == mine && $0.visible && !$0.leaving && ($0.net.travelling || $0.net.lit) && $0.net.turned < 0.5 } ?? false }
             while self.turn == mine, self.visible, !self.leaving, self.net.travelling || self.net.lit { Swell.shared.follow(self.net.focus * 0.75, self.net.turned); if !met, self.net.turned < 0.6, let a = next?.all() { met = true; Swell.shared.meet(a.0, a.1) }; try? await Task.sleep(for: .milliseconds(16)) }
             if self.turn == mine { Swell.shared.end() } } }   // a new jump takes the sound over by itself
     /// The way there with the same player, for what is already loaded, and for files it reads by itself.
@@ -556,13 +562,13 @@ extension PlayerModel {
         voice?.cancel(); voice = nil; Tape.shared.drop(wind); wind = nil; fader.sink(over: 1.25); if on, let e = engine, let tb = player.currentItem?.timebase { let f = fader; Tape.shared.leave(e, at: was, { CMTimebaseGetTime(tb).seconds }) { f.glide(to: 0, over: 0.07) } }
         func here() -> Bool { turn == mine && visible && !leaving && crossing === a }
         Task { @MainActor in
-            async let heard = taste(max(0, was - 5), was); net.left = await see(); guard here() else { return crossed(a) }; net.travelling = true; let first = net.left; if Self.trace || Ahead.trace { print(String(format: "cross: lens after %.0f ms, next one ready: ", -from.timeIntervalSinceNow * 1000) + (a.ready ? "yes" : "no")) }
+            async let heard = taste(max(0, was - 10), was); net.left = await see(); guard here() else { return crossed(a) }; net.travelling = true; let first = net.left; if Self.trace || Ahead.trace { print(String(format: "cross: lens after %.0f ms, next one ready: ", -from.timeIntervalSinceNow * 1000) + (a.ready ? "yes" : "no")) }
             let own = await heard; if here(), !own.isEmpty, !Motion.calm, !player.isMuted || Tape.test { Swell.shared.begin(home: false, film: own, jump: true); Task { @MainActor in var next: Tape.Deck?, met = false   // the same sound as between two places of one film: out of this episode's own, into that of the next
                 while turn == mine, visible, !leaving, net.travelling || net.lit { Swell.shared.follow(net.focus * 0.75, net.turned); if next == nil { next = wind }; if !met, net.turned < 0.6, let s = next?.all() { met = true; Swell.shared.meet(s.0, s.1) }; try? await Task.sleep(for: .milliseconds(16)) }; if turn == mine || !visible || leaving { Swell.shared.end() } } }
             while here(), !a.ready, a.failed == nil, -from.timeIntervalSinceNow < 45 { if net.heavy, player.rate > 0 { net.running = false; player.pause() }; try? await Task.sleep(for: .milliseconds(8)) }   // under the full blur the old one rests, and leaves the line to the new one
             guard here() else { return crossed(a) }
             guard a.ready, !a.off, let i = a.item, let o = a.eye else { self.back(to: was, mine, first, on: on); return back(a.off ? nil : a.failed ?? "This episode takes too long to load.") }
-            if let e = a.engine { wind = Tape.shared.arrive(e, at: a.at) { i.timebase.map { CMTimebaseGetTime($0).seconds } ?? a.at } }; let z0 = size(player.currentItem, engine), z1 = size(i, a.engine); net.was = (net.aspect, crop); net.will = z0 == z1 || z1.height <= 0 ? (net.aspect, crop) : (z1.width / z1.height, 0); net.ahead = a.view; let there = Date()
+            if let e = a.engine { wind = Tape.shared.arrive(e, at: a.at) { i.timebase.map { CMTimebaseGetTime($0).seconds } ?? a.at } }; let z0 = size(player.currentItem, engine), z1 = size(i, a.engine); net.was = (net.aspect, crop); net.will = z0 == z1 || z1.height <= 0 ? (net.aspect, crop) : (z1.width / z1.height, 0); net.ahead = a.view; let there = Date(); if let e = a.engine, let x = await taste(a.at, a.at + 10, of: e).first, here() { Swell.shared.room(x) }
             while here(), !a.off, !net.lit && -there.timeIntervalSinceNow < 0.5 || net.lit && !net.heavy && -there.timeIntervalSinceNow < 2.8 { try? await Task.sleep(for: .milliseconds(5)) }
             guard here() else { return crossed(a) }; if a.off { self.back(to: was, mine, first, on: on); return back(nil) }; take(a, i, o, mine, taken); if Self.trace || Ahead.trace { print(String(format: "cross: the next one takes over after %.2f s, from %.2f", -from.timeIntervalSinceNow, a.at)); let c = a.at; Task { @MainActor in while turn == mine, clock < c + 0.02, -from.timeIntervalSinceNow < 12 { try? await Task.sleep(for: .milliseconds(4)) }; let run = -from.timeIntervalSinceNow; while turn == mine, net.lit, -from.timeIntervalSinceNow < 15 { try? await Task.sleep(for: .milliseconds(8)) }; print(String(format: "cross: moves after %.2f s, sharp after %.2f s", run, -from.timeIntervalSinceNow)) } }
         }
@@ -579,7 +585,7 @@ extension PlayerModel {
         let old = fader, e0 = engine, s0 = stream, same = size(player.currentItem, engine) == size(i, a.engine), crop0 = crop, aspect0 = net.aspect
         a.take(); net.running = false; detach(); load?.cancel(); meter?.cancel(); fetch?.cancel(); captions.clear(); captions.shift = 0; next = nil; soon = nil; Diary.shared.end()
         audios = []; texts = []; found = []; audio = nil; text = nil; looking = false; problem = ""; asked = false; groups = [:]; glass = nil; objects = 0; loaded = 1; progress = ""; detail = ""
-        a.q.isMuted = player.isMuted; player = a.q; base = nil; engine = a.engine; stream = a.stream; direct = a.engine == nil; far = a.stream == nil && (a.last?.url?.hasPrefix("http") ?? false); duration = a.long; time = a.at; begin = a.at; net.track = []; net.cells = []; net.next = []; net.seen = []; net.still = nil; net.stream = stream; net.marks = a.media?.marks ?? []; net.duration = duration
+        a.q.isMuted = player.isMuted; player = a.q; base = nil; engine = a.engine; stream = a.stream; cellar = a.kept; direct = a.engine == nil; far = a.stream == nil && (a.last?.url?.hasPrefix("http") ?? false); duration = a.long; time = a.at; begin = a.at; net.track = []; net.cells = []; net.next = []; net.seen = []; net.still = nil; net.stream = stream; net.marks = a.media?.marks ?? []; net.duration = duration
         attach(); fader = Fader(a.q, 0); net.adopt(i, o); if let e = engine { i.preferredForwardBufferDuration = ahead(e); listen(e) } else { i.preferredForwardBufferDuration = 0 }
         watch = i.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { if i.status == .failed { self?.fail(i.error?.localizedDescription ?? "Playback failed.") } } }
         title = a.last?.name ?? ""; last = a.last; thing = "episode"
@@ -670,7 +676,7 @@ struct PlayerView: View {
 }
 
 /// Swift side of the torrent engine.
-final class Torrent {
+final class Torrent: @unchecked Sendable {
     private var handle: UnsafeMutableRawPointer?
     private static var usual: Int64 { let mb = UserDefaults.standard.integer(forKey: "memory"); return Int64(mb == 0 ? 256 : min(max(mb, 64), 1024)) << 20 }
     /// `mb`: how much of it may be held; nil for as much as the film that is being watched gets.
@@ -695,7 +701,7 @@ final class Torrent {
     private static let closing = DispatchGroup()
     func close() { gate.lock(); let old = handle; handle = nil; gate.unlock(); guard let h = old else { return }; DispatchQueue.global(qos: .userInitiated).async(group: Self.closing) { stream_close(h) } }
     /// Ends the app without waiting for slow peers to say goodbye.
-    static func quit() -> Never { fflush(stdout); _ = closing.wait(timeout: .now() + 0.4); _exit(0) }
+    static func quit() -> Never { fflush(stdout); DispatchQueue.global(qos: .userInitiated).async(group: closing) { vault_flush() }; _ = closing.wait(timeout: .now() + 0.4); _exit(0) }
     deinit { close() }
 }
 
