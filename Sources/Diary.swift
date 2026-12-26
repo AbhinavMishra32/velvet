@@ -27,8 +27,8 @@ final class Diary: ObservableObject {
     @Published private(set) var visits: [Visit] = [] { didSet { let c = Calendar.current; days = Dictionary(grouping: visits) { c.startOfDay(for: $0.ended) }.map { Day(id: $0.key, visits: $0.value) }.sorted { $0.id > $1.id } } }   // newest first
     @Published private(set) var days: [Day] = []
     private var now: Visit?, who: (title: Title, episode: Episode?)?, written = Date.distantPast; private weak var kept: CGImage?
-    private static let test = ProcessInfo.processInfo.environment["TEST_HISTORY"], off = test == nil && ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil
-    private static let room = test.map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/AtmosCinema/history")
+    private static let test = ProcessInfo.processInfo.environment["TEST_HISTORY"]; static let off = test == nil && ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil
+    static let room = test.map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/AtmosCinema/history")
     private static let desk = DispatchQueue(label: "diary", qos: .utility)
     private static func page(_ id: UUID) -> URL { room.appendingPathComponent("\(id.uuidString).json") }
     static func scene(_ id: UUID) -> URL { room.appendingPathComponent("\(id.uuidString).jpg") }
@@ -44,7 +44,7 @@ final class Diary: ObservableObject {
     }
     // MARK: keeping it
     /// Play says who is coming on.
-    @MainActor func begin(_ t: Title, _ e: Episode?) { end(); who = (t, e) }
+    @MainActor func begin(_ t: Title, _ e: Episode?) { end(); who = (Browser.shared?.coming.first { $0.id == t.id }?.show ?? t, e) }
     /// Called about every two seconds while a film runs.
     @MainActor func mark(_ l: Last, long: Double, picture: CGImage?) {
         guard !Self.off, keeps, long > 0 else { return }
@@ -66,7 +66,7 @@ final class Diary: ObservableObject {
         if let i { let d = NSMutableData(); if let o = CGImageDestinationCreateWithData(d, "public.jpeg" as CFString, 1, nil) { CGImageDestinationAddImage(o, i, [kCGImageDestinationLossyCompressionQuality: 0.8] as CFDictionary); if CGImageDestinationFinalize(o) { put(d as Data, scene(v.id)) } } }
     } }
     @MainActor func remove(_ v: Visit) { withAnimation(Motion.travel) { visits.removeAll { $0.id == v.id } }; Self.desk.async { for u in [Self.page(v.id), Self.scene(v.id)] { try? FileManager.default.removeItem(at: u) } } }
-    @MainActor func clear() { let all = visits; withAnimation(Motion.travel) { visits = [] }; Self.desk.async { for v in all { for u in [Self.page(v.id), Self.scene(v.id)] { try? FileManager.default.removeItem(at: u) } } } }
+    @MainActor func clear() { let all = visits; Premiere.forget(); withAnimation(Motion.travel) { visits = [] }; Self.desk.async { for v in all { for u in [Self.page(v.id), Self.scene(v.id)] { try? FileManager.default.removeItem(at: u) } } } }
     // MARK: asking it
     /// The version of the last sitting with a film or a series.
     func kin(_ t: Title) -> Kin? { visits.first { $0.title.id == t.id }?.last.kin }

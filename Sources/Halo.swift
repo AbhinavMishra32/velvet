@@ -31,7 +31,8 @@ struct Halo: NSViewRepresentable {
         private let line = Halo.device?.makeCommandQueue(), t0 = CACurrentMediaTime()
         var arcs: (Date) -> ([Arc], Float) = { _ in ([], -1) }, high: Float = 52, room: Float = 0.5, peaks: [Float] = []
         func mtkView(_ v: MTKView, drawableSizeWillChange s: CGSize) { if v.isPaused { v.needsDisplay = true } }
-        func draw(in v: MTKView) { guard let p = Halo.pipe, let r = v.currentRenderPassDescriptor, let b = line?.makeCommandBuffer(), let e = b.makeRenderCommandEncoder(descriptor: r) else { return }
+        private var tries = 0; static var drawn = 0
+        func draw(in v: MTKView) { guard let p = Halo.pipe, let r = v.currentRenderPassDescriptor, let b = line?.makeCommandBuffer(), let e = b.makeRenderCommandEncoder(descriptor: r) else { if v.isPaused, tries < 30 { tries += 1; DispatchQueue.main.asyncAfter(deadline: .now() + 0.1) { [weak v] in v?.needsDisplay = true } }; return }; tries = 0; Self.drawn += 1   // a still picture is drawn only once, so a missed one is asked for again
             var (a, gone) = arcs(Date()); while a.count < 11 { a.append(Arc()) }; var w = World(size: SIMD2(Float(v.drawableSize.width), Float(v.drawableSize.height)), time: Float(CACurrentMediaTime() - t0), gone: gone, high: high, room: room), k = peaks; if k.count < 12 * Room.bars { k = .init(repeating: 0, count: 12 * Room.bars) }
             e.setRenderPipelineState(p); e.setFragmentBytes(&w, length: MemoryLayout<World>.stride, index: 0); e.setFragmentBytes(&a, length: MemoryLayout<Arc>.stride * a.count, index: 1); e.setFragmentBytes(&k, length: k.count * 4, index: 2); e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding(); if let d = v.currentDrawable { b.present(d) }; b.commit() }
     }

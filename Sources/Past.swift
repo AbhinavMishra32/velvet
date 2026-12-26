@@ -52,16 +52,16 @@ struct Past: View {
     var body: some View {
         let wide = max(300, size.width - side - 2 * Page.side), high = Guide.high(size.height), now = e.now
         ZStack(alignment: .topLeading) {
-            Color.black
+            (e.night == nil ? Paper.ground : .black).modifier(Daylight())
             if let s = f.shot { Image(decorative: s.picture, scale: 1).resizable().scaledToFill().frame(width: size.width, height: size.height).clipped().blur(radius: f.near ? 0 : 44, opaque: true).allowsHitTesting(false).accessibilityHidden(true) }
-            LinearGradient(stops: [.init(color: .black.opacity(0.55), location: 0), .init(color: .black.opacity(0.3), location: 0.45), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing).frame(width: side + wide * 0.62).allowsHitTesting(false)
-            LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom).frame(height: 190).allowsHitTesting(false)
-            Group { if let g = e.glow { Image(decorative: g, scale: 1).resizable().interpolation(.high).scaledToFill() } else { Color.black } }.frame(width: size.width, height: size.height).clipped()
+            LinearGradient(stops: [.init(color: .black.opacity(0.55), location: 0), .init(color: .black.opacity(0.3), location: 0.45), .init(color: .clear, location: 1)], startPoint: .leading, endPoint: .trailing).frame(width: side + wide * 0.62).opacity(e.night == nil ? 0 : 1).allowsHitTesting(false)
+            LinearGradient(colors: [.black.opacity(0.55), .clear], startPoint: .top, endPoint: .bottom).frame(height: 190).opacity(e.night == nil ? 0 : 1).allowsHitTesting(false)
+            Group { if let g = e.glow { Image(decorative: g, scale: 1).resizable().interpolation(.high).scaledToFill() } else if e.night != nil { Color.black } }.frame(width: size.width, height: size.height).clipped()
                 .mask(alignment: .top) { VStack(spacing: 0) { Color.clear.frame(height: size.height * 0.2); Melt.edge.frame(height: size.height * 0.62); Rectangle() } }.allowsHitTesting(false)
             if let n = e.night, let now {
                 ZStack(alignment: .topLeading) { evening(n, now, wide, high).id(n.id).transition(.asymmetric(insertion: .offset(y: e.way * size.height), removal: .offset(y: -e.way * size.height))) }.frame(width: size.width, height: size.height, alignment: .topLeading).offset(y: e.pull)
                 if e.nights.count > 1 { Skyline(e: e, wide: wide * 0.45).frame(width: wide, alignment: .trailing).offset(x: side + Page.side, y: 58) }
-            } else { VStack(alignment: .leading, spacing: 6) { Text("Your evenings will be here").font(.system(size: 28, weight: .bold)); Text("Everything you play is kept with the exact moment you left it.").font(.system(size: 15)).foregroundStyle(.white.opacity(0.7)) }.offset(x: side + Page.side, y: size.height * 0.42) }
+            } else { VStack(alignment: .leading, spacing: 6) { Text("Your evenings will be here").font(.system(size: 28, weight: .bold)); Text("Everything you play is kept with the exact moment you left it.").font(.system(size: 15)).foregroundStyle(Paper.soft) }.foregroundStyle(Paper.ink).modifier(Daylight()).offset(x: side + Page.side, y: size.height * 0.42) }
         }.frame(width: size.width, height: size.height).clipped()
             .onAppear { e.fill(d.visits); e.fresh(); e.go = open }.onChange(of: d.visits.map(\.ended)) { e.fill(d.visits) }
             .onChange(of: now?.id, initial: true) { a, b in f.look(now.map { [$0.v.title.background, Diary.scene($0.v)] } ?? [], px: 1920, after: a == b ? 0 : 110) }.onChange(of: f.shot?.key, initial: true) { e.shine(f.shot) }

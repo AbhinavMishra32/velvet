@@ -56,7 +56,7 @@ struct Overture: View {
     /// The film's picture. It stays still while an opening grows from its middle, with the film already running behind.
     var page: some View {
         ZStack {
-            Film(tile: tile, title: title, size: full, open: true, small: false, gone: show.dark, lift: lift, depth: 0).scaleEffect(show.dark ? 1.04 : 1)
+            Film(tile: tile, title: title, size: full, open: true, small: false, gone: show.dark, lift: lift).scaleEffect(show.dark ? 1.04 : 1)
             lights
         }.frame(width: full.width, height: full.height).clipped().mask { VStack(spacing: show.opened ? full.height + 2 : 0) { Rectangle().frame(height: full.height / 2 + 0.5); Rectangle().frame(height: full.height / 2 + 0.5) } }
     }

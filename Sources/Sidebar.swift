@@ -43,19 +43,19 @@ final class Hand: ObservableObject {
 struct Smoke<S: Shape>: ViewModifier { let shape: S; var still = false; func body(content: Content) -> some View { content.glassEffect(still ? .regular : .regular.interactive(), in: shape).background { shape.fill(.black.opacity(0.5)).blur(radius: 3).clipShape(shape) }.environment(\.colorScheme, .dark) } }   // Liquid Glass for what floats: buttons and the small panel. It bends the light of the film, and the dark layer beneath keeps it from turning milky
 struct Backing: NSViewRepresentable {
     final class V: NSVisualEffectView { override func hitTest(_ p: NSPoint) -> NSView? { nil } }
-    func makeNSView(context: Context) -> V { let v = V(); v.material = .sidebar; v.blendingMode = .withinWindow; v.state = .active; v.appearance = NSAppearance(named: .darkAqua); return v }
-    func updateNSView(_ v: V, context: Context) {}
+    func makeNSView(context: Context) -> V { let v = V(); v.material = .sidebar; v.blendingMode = .withinWindow; v.state = .active; updateNSView(v, context: context); return v }
+    func updateNSView(_ v: V, context: Context) { v.appearance = NSAppearance(named: context.environment.colorScheme == .light ? .aqua : .darkAqua) }
 }
 
 /// One surface with two shapes. On the left it is a sidebar as macOS 27 draws it: from edge to edge, in the Mac's own material, with the films running on beneath it, and in the sizes of Apple's TV app. Asked to, it rolls up and flows to the top, where Home opens into the kinds of films there are. Nothing is exchanged: every sign travels to its other place.
 struct Sidebar: View {
-    @ObservedObject var b: Browser; @ObservedObject var d: Diary; let size: CGSize, play: (Visit, Double) -> Void, page: (Visit) -> Void
+    @ObservedObject var b: Browser; @ObservedObject var d: Diary; @ObservedObject private var mark = Hall.shared.mark; let size: CGSize, play: (Visit, Double) -> Void, page: (Visit) -> Void
     @FocusState private var typing: Bool
     static let wide: CGFloat = 220, bar: CGFloat = 40, row: CGFloat = 32, first: CGFloat = 68
     static let places = [("Search", "magnifyingglass"), ("Home", "house"), ("History", "clock"), ("Settings", "gearshape")]
     /// Where everything stands in the bar at the top.
     struct Plan { var toggle: CGFloat = 0, search: CGFloat = 0, field: CGFloat = 0, kinds: [(x: CGFloat, w: CGFloat, name: String, row: Int)] = [], history: CGFloat = 0, settings: CGFloat = 0, wide: CGFloat = 0 }
-    /// The first rows of the wall by name, and in the last place the one you are on.
+    /// The first rows of Home by name, and in the last place the one you are on.
     static func plan(_ names: [String], _ at: Int, _ room: CGFloat, typing: Bool) -> Plan {
         func short(_ s: String) -> String { s.replacingOccurrences(of: "Popular ", with: "").replacingOccurrences(of: "Because You Watched", with: "Like") }
         func make(_ count: Int, _ brief: Bool) -> Plan { let n = names.count <= count ? Array(names.indices) : Array(0..<(count - 1)) + [max(count - 1, at)]; var p = Plan(), x: CGFloat = 4; p.toggle = x; x += 38; p.search = x; x += 38; if typing { p.field = max(200, min(340, room - 420)); x += p.field + 8 }
@@ -66,27 +66,27 @@ struct Sidebar: View {
     private var open: [Visit] { var seen = Set<String>(); return d.visits.filter { v in v.episode == nil ? seen.insert(v.title.id).inserted && !v.done : !v.done && seen.insert(v.title.id).inserted } }   // a film you finished doesn't come back because you once left it halfway
     private static func spring(_ r: Double, _ d: Double, _ wait: Double = 0) -> Animation? { Motion.calm ? nil : .spring(response: r, dampingFraction: d).delay(wait) }
     var body: some View {
-        let side = b.strip, here = here, kind = b.rows.isEmpty ? 0 : b.kind(b.row), p = Self.plan(b.rows.map(\.id), kind, size.width, typing: b.searching && here == 0), w = side ? Self.wide : p.wide, h = side ? size.height : Self.bar, shape = RoundedRectangle(cornerRadius: side ? 0 : 20, style: .continuous)
+        let side = b.strip, here = here, kind = mark.high || b.rows.isEmpty ? 0 : mark.row + 1, p = Self.plan(b.names, kind, size.width, typing: b.searching && here == 0), w = side ? Self.wide : p.wide, h = side ? size.height : Self.bar, shape = RoundedRectangle(cornerRadius: side ? 0 : 20, style: .continuous)
         let flow = side ? Self.spring(0.5, 0.88) : Self.spring(0.48, 0.86), roll = side ? Self.spring(0.54, 0.9, 0.03) : Self.spring(0.42, 0.95), fold = Self.spring(0.2, 1), unfold = Self.spring(0.4, 0.9, 0.12)   // words fold away before anything moves far, and open again when it is nearly there
         ZStack(alignment: .topLeading) {
             Color.clear
             pill(side, here, p, kind).animation(flow, value: side)
             ForEach(0..<4, id: \.self) { i in place(i, side, here, p, side ? unfold : fold).animation(flow, value: side) }
             ForEach(Array(p.kinds.enumerated()), id: \.offset) { _, k in   // Home opens into these
-                Button { b.show(kind: k.row) } label: { Text(k.name).font(.system(size: 13, weight: here == 1 && kind == k.row ? .semibold : .regular)).foregroundStyle(.white.opacity(here == 1 && kind == k.row ? 1 : 0.85)).fixedSize().frame(width: side ? 0 : k.w, height: Self.bar).clipped().contentShape(Rectangle()) }.buttonStyle(Press())
+                Button { b.show(kind: k.row) } label: { Text(k.name).font(.system(size: 13, weight: here == 1 && kind == k.row ? .semibold : .regular)).foregroundStyle(Paper.ink.opacity(here == 1 && kind == k.row ? 1 : 0.85)).fixedSize().frame(width: side ? 0 : k.w, height: Self.bar).clipped().contentShape(Rectangle()) }.buttonStyle(Press())
                     .animation(side ? fold : unfold, value: side).offset(x: side ? 48 : k.x, y: side ? Self.first + Self.row - Self.bar / 2 : 0).animation(flow, value: side).allowsHitTesting(!side && k.w > 0).accessibilityHidden(side || k.w == 0).accessibilityAddTraits(here == 1 && kind == k.row ? .isSelected : []) }
             Button { b.toggleStrip() } label: { Image(systemName: "sidebar.leading").font(.system(size: 15, weight: .regular)).frame(width: 38, height: 36).contentShape(Rectangle()) }.buttonStyle(Press()).help(side ? "Move to the Top (⌃⌘S)" : "Move to the Side (⌃⌘S)").accessibilityLabel(side ? "Move the sidebar to the top" : "Move the bar to the side").offset(x: side ? Self.wide - 46 : p.toggle, y: side ? 8 : 2).animation(flow, value: side)
             watching(side).animation(flow, value: side)
-        }.frame(width: w, alignment: .topLeading).animation(flow, value: side).frame(height: h, alignment: .topLeading).background { ZStack { Backing(); Color.black.opacity(0.42) } }.clipShape(shape).overlay { shape.strokeBorder(.white.opacity(side ? 0 : 0.1), lineWidth: 0.5) }.overlay(alignment: .trailing) { Rectangle().fill(.black.opacity(side ? 0.4 : 0)).frame(width: 0.5) }.animation(roll, value: side)
+        }.frame(width: w, alignment: .topLeading).animation(flow, value: side).frame(height: h, alignment: .topLeading).background { ZStack { Backing(); Paper.film } }.clipShape(shape).overlay { shape.strokeBorder(Paper.edge.opacity(side ? 0 : 1), lineWidth: 0.5) }.overlay(alignment: .trailing) { Rectangle().fill(Paper.seam.opacity(side ? 1 : 0)).frame(width: 0.5) }.animation(roll, value: side)
             .offset(x: side ? b.shown ? 0 : -Self.wide - 20 : (size.width - w) / 2).animation(flow, value: side).offset(y: side ? 0 : b.shown ? 6 : -Self.bar - 30).animation(roll, value: side)
-            .animation(Motion.travel, value: b.shown).animation(Motion.travel, value: b.searching).foregroundStyle(.white).allowsHitTesting(b.shown).accessibilityHidden(!b.shown)
+            .animation(Motion.travel, value: b.shown).animation(Motion.travel, value: b.searching).foregroundStyle(Paper.ink).allowsHitTesting(b.shown).accessibilityHidden(!b.shown)
             .frame(width: size.width, height: size.height, alignment: .topLeading)
             .onChange(of: b.query) { b.queryChanged() }.onChange(of: b.searching && b.shown && b.place == .home) { _, on in Task { @MainActor in try? await Task.sleep(for: .milliseconds(60)); typing = on } }
     }
     /// The soft block behind the place you are in. It is one block, and it travels.
     private func pill(_ side: Bool, _ here: Int, _ p: Plan, _ kind: Int) -> some View {
         let k = p.kinds.first { $0.row == kind } ?? (x: 4, w: 38, name: "", row: 0), x: CGFloat = side ? 10 : here == 0 ? p.search : here == 1 ? k.x : here == 2 ? p.history : p.settings, w: CGFloat = side ? Self.wide - 20 : here == 0 ? 38 + p.field : here == 1 ? k.w : 38
-        return RoundedRectangle(cornerRadius: side ? 8 : 16, style: .continuous).fill(.white.opacity(0.15)).frame(width: w, height: 32).offset(x: x, y: side ? Self.first + Self.row * CGFloat(here) - Self.row / 2 : 4).animation(Motion.reach, value: here).animation(Motion.reach, value: kind)
+        return RoundedRectangle(cornerRadius: side ? 8 : 16, style: .continuous).fill(Paper.pill).frame(width: w, height: 32).offset(x: x, y: side ? Self.first + Self.row * CGFloat(here) - Self.row / 2 : 4).animation(Motion.reach, value: here).animation(Motion.reach, value: kind)
     }
     private func place(_ i: Int, _ side: Bool, _ here: Int, _ p: Plan, _ fold: Animation?) -> some View {
         let on = i == here, y = Self.first + Self.row * CGFloat(i) - Self.row / 2, x = i == 0 ? p.search : i == 1 ? (p.kinds.first?.x ?? 80) : i == 2 ? p.history : p.settings, words = side || i == 0 && b.searching && here == 0
@@ -96,13 +96,13 @@ struct Sidebar: View {
         }.contentShape(Rectangle()).onTapGesture { go(i) }.allowsHitTesting(side || i != 1).offset(x: side ? 10 : x, y: side ? y : 4)   // at the top, Home is the row of kinds
             .accessibilityElement(children: i == 0 && b.searching ? .contain : .ignore).accessibilityLabel(Self.places[i].0).accessibilityAddTraits(on ? [.isButton, .isSelected] : .isButton).accessibilityAction { go(i) }.accessibilityHidden(!side && i == 1).help(side ? "" : Self.places[i].0)
     }
-    private func field(_ side: Bool) -> some View { TextField("Search", text: $b.query, prompt: Text("Search").foregroundStyle(.white.opacity(b.searching ? 0.5 : 1))).textFieldStyle(.plain).focused($typing).disabled(!b.searching).allowsHitTesting(b.searching) }
+    private func field(_ side: Bool) -> some View { TextField("Search", text: $b.query, prompt: Text("Search").foregroundStyle(b.searching ? Paper.soft : Paper.ink)).textFieldStyle(.plain).focused($typing).disabled(!b.searching).allowsHitTesting(b.searching) }
     private func go(_ i: Int) { switch i { case 0: if !b.searching || b.open != nil || b.place != .home { b.toggleSearch() }; case 1: b.home(); case 2: b.turn(to: .history); default: b.turn(to: .settings) } }
     /// What you haven't finished, below the places, where Apple keeps the library.
     private func watching(_ side: Bool) -> some View {
         let y = Self.first + Self.row * 4 + 10, n = min(5, max(0, Int((size.height - y - 40) / 54)))
         return VStack(alignment: .leading, spacing: 0) {
-            if !open.isEmpty, n > 0 { Text("Continue Watching").font(.system(size: 11, weight: .semibold)).foregroundStyle(.white.opacity(0.5)).padding(.leading, 20).frame(height: 24); ForEach(open.prefix(n)) { v in Rest(v: v) { play(v, $0) } page: { page(v) } remove: { d.remove(v) } } }
+            if !open.isEmpty, n > 0 { Text("Continue Watching").font(.system(size: 11, weight: .semibold)).foregroundStyle(Paper.soft).padding(.leading, 20).frame(height: 24); ForEach(open.prefix(n)) { v in Rest(v: v) { play(v, $0) } page: { page(v) } remove: { d.remove(v) } } }
         }.frame(width: Self.wide, alignment: .leading).offset(y: side ? y : 70).allowsHitTesting(side).accessibilityHidden(!side)
     }
 }
@@ -112,24 +112,29 @@ struct Rest: View {
     let v: Visit, play: (Double) -> Void, page: () -> Void, remove: () -> Void; @StateObject private var box = ImageBox(); @StateObject private var hand = Hand(); @StateObject private var sign = Hand()
     var body: some View {
         Button(action: page) { HStack(spacing: 10) {
-            ZStack(alignment: .bottomLeading) { Color(white: 0.2); if let i = box.image { Image(decorative: i, scale: 2).resizable().scaledToFill().frame(width: 68, height: 40).clipped() }; LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .center, endPoint: .bottom)
+            ZStack(alignment: .bottomLeading) { Paper.empty; if let i = box.image { Image(decorative: i, scale: 2).resizable().scaledToFill().frame(width: 68, height: 40).clipped() }; LinearGradient(colors: [.clear, .black.opacity(0.6)], startPoint: .center, endPoint: .bottom)
                 ZStack(alignment: .leading) { Capsule().fill(.white.opacity(0.35)); Capsule().fill(.white).frame(width: max(3, 58 * v.share)) }.frame(width: 58, height: 3).padding(5) }.frame(width: 68, height: 40).clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
-            VStack(alignment: .leading, spacing: 2) { Text(v.title.name).font(.system(size: 13)).lineLimit(1); Text(v.episode.map { "S\($0.season ?? 0), E\($0.index)" } ?? "\(Past.words(v.long - v.at)) left").font(.system(size: 11)).monospacedDigit().foregroundStyle(.white.opacity(0.55)).lineLimit(1) }
+            VStack(alignment: .leading, spacing: 2) { Text(v.title.name).font(.system(size: 13)).lineLimit(1); Text(v.episode.map { "S\($0.season ?? 0), E\($0.index)" } ?? "\(Past.words(v.long - v.at)) left").font(.system(size: 11)).monospacedDigit().foregroundStyle(Paper.soft).lineLimit(1) }
             Spacer(minLength: 0)
         }.padding(.leading, 20).padding(.trailing, 10).frame(width: Sidebar.wide, height: 54).contentShape(Rectangle()) }.buttonStyle(Press(deep: 0.98))
-            .overlay(alignment: .leading) { Button { play(v.at) } label: { Image(systemName: "play.fill").font(.system(size: 15)).shadow(color: .black.opacity(0.6), radius: 4).scaleEffect(sign.on ? 1.25 : 1).frame(width: 34, height: 34).contentShape(Circle()) }.buttonStyle(Press()).onHover { h in withAnimation(Motion.reach) { sign.on = h } }.help("Continue").offset(y: hand.on ? 0 : 44).frame(width: 68, height: 40).clipped().allowsHitTesting(hand.on).padding(.leading, 20).accessibilityHidden(true) }
+            .overlay(alignment: .leading) { Button { play(v.at) } label: { Image(systemName: "play.fill").font(.system(size: 15)).foregroundStyle(.white).shadow(color: .black.opacity(0.6), radius: 4).scaleEffect(sign.on ? 1.25 : 1).frame(width: 34, height: 34).contentShape(Circle()) }.buttonStyle(Press()).onHover { h in withAnimation(Motion.reach) { sign.on = h } }.help("Continue").offset(y: hand.on ? 0 : 44).frame(width: 68, height: 40).clipped().allowsHitTesting(hand.on).padding(.leading, 20).accessibilityHidden(true) }
             .onHover { h in withAnimation(Motion.reach) { hand.on = h } }
             .contextMenu { Button("Continue") { play(v.at) }; Button("Play from the Beginning") { play(0) }; Button("Remove from History") { remove() } }.accessibilityLabel("\(v.title.name), \(v.headline)").accessibilityAction(named: "Continue") { play(v.at) }.task(id: v.title.background) { await box.load(v.title.background, 220, clear: false) }
     }
 }
 
 /// Back, beside the window's own buttons, and a little shade so that everything up there can be read on bright pictures.
+/// Keeps the buttons at the top readable over a picture. Over a light page there is nothing to keep dark.
+private struct Top: View {
+    @ObservedObject private var r = Ride.shared; @ObservedObject private var day = Day.shared; let on: Bool
+    var body: some View { let up = !on || day.light && r.y > Preview.shared.room.height - 60; LinearGradient(colors: [.black.opacity(0.42), .black.opacity(0.24), .clear], startPoint: .top, endPoint: .bottom).frame(height: 96).offset(y: up ? -110 : 0).animation(Motion.travel, value: up).allowsHitTesting(false) }
+}
 struct Head: View {
-    @ObservedObject var b: Browser; let gone: Bool
+    @ObservedObject var b: Browser; let gone: Bool; @ObservedObject private var day = Day.shared
     var body: some View {
-        let film = b.inside, side = b.strip && b.shown, back = film || b.zoom < 0.4 && b.place == .home && !b.searching, x: CGFloat = side && !b.peek ? Sidebar.wide + 8 : b.full ? 12 : 88
+        let film = b.inside, side = b.strip && b.shown, back = film, x: CGFloat = side && !b.peek ? Sidebar.wide + 8 : b.full ? 12 : 88
         ZStack(alignment: .topLeading) {
-            LinearGradient(colors: [.black.opacity(0.42), .black.opacity(0.24), .clear], startPoint: .top, endPoint: .bottom).frame(height: 96).offset(y: side && !film ? -110 : 0).allowsHitTesting(false)
+            Top(on: film || !side && !day.light)
             Button { b.back() } label: { Image(systemName: "chevron.left").font(.system(size: 15, weight: .medium)).frame(width: 36, height: 36).contentShape(Circle()) }.modifier(Smoke(shape: Circle())).buttonStyle(Press()).help("Back (Esc)").offset(x: x, y: back ? 8 : -50).allowsHitTesting(back).accessibilityHidden(!back).accessibilityLabel("Back")
         }.foregroundStyle(.white).frame(maxWidth: .infinity, alignment: .topLeading).offset(y: gone ? -120 : 0).animation(Motion.travel, value: side).animation(Motion.travel, value: back).animation(Motion.travel, value: gone)
     }

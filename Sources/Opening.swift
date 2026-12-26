@@ -15,7 +15,8 @@ final class Opening: NSView, CAMetalDisplayLinkDelegate {
     private var metal: CAMetalLayer?, began = 0.0, skip = 0.0, bare = false, over = false, watch: Any?; private let gate = NSLock(); private(set) var beats: [Double] = []
     /// The light has begun to part: whatever is behind may come forward now.
     var parting: () -> Void = {}, finished: () -> Void = {}; private var told = false
-    init(_ f: NSRect, full: Bool) { self.full = full; super.init(frame: f); wantsLayer = true; autoresizingMask = [.width, .height] }
+    static weak var now: Opening?
+    init(_ f: NSRect, full: Bool) { self.full = full; super.init(frame: f); Self.now = self; wantsLayer = true; autoresizingMask = [.width, .height] }
     required init?(coder: NSCoder) { nil }
     override func makeBackingLayer() -> CALayer { let l = CAMetalLayer(); l.device = Self.device; l.pixelFormat = .bgra8Unorm; l.colorspace = CGColorSpace(name: CGColorSpace.displayP3); l.isOpaque = false; l.backgroundColor = .black; l.maximumDrawableCount = 3; metal = l; return l }
     override func hitTest(_ p: NSPoint) -> NSView? { nil }

@@ -157,7 +157,7 @@ final class PlayerModel: ObservableObject {
         let own = Preview.shared.moving ? [] : await taste(clock, clock + 4)
         guard let old, here(), !seeking else { net.old = nil; return false }
         if !player.isMuted || Tape.test { Swell.shared.begin(home: false, film: own) }; Preview.shared.melt()
-        net.start = true; net.turned = 0; net.hop = false; net.ahead = nil; net.left = old; net.recall = true; let l = Date(); while !net.lit, here(), -l.timeIntervalSinceNow < 0.6 { try? await Task.sleep(for: .milliseconds(4)) }
+        net.start = true; net.met = true; net.turned = 0; net.hop = false; net.ahead = nil; net.left = old; net.recall = true; let l = Date(); while !net.lit, here(), -l.timeIntervalSinceNow < 0.6 { try? await Task.sleep(for: .milliseconds(4)) }
         guard here(), net.lit else { net.recall = false; net.start = false; net.old = nil; Swell.shared.end(); return false }
         if Self.trace { print(String(format: "START lens after %.2f s, trailer runs %@", -from.timeIntervalSinceNow, net.old == nil ? "no" : "yes")) }; return true
     }
@@ -345,7 +345,7 @@ final class PlayerModel: ObservableObject {
         homing = true; controls = false; tray = .none; voice?.cancel(); voice = nil; fader.sink(over: 1.2); let mine = turn, from = Date(), t = clock; func here() -> Bool { turn == mine && visible }
         Task { @MainActor in defer { homing = false }; async let heard = taste(max(0, t - 5), t); show.home(); let old = await see(); while show.picture == nil, -from.timeIntervalSinceNow < 0.5 { try? await Task.sleep(for: .milliseconds(5)) }
             var new: Vista?; if here(), old != nil, let i = show.picture?() { let c = Self.fitted(i, net.aspect); new = await Task.detached(priority: .userInitiated) { Lamp.shared.make(CIImage(cgImage: c), exact: true) }.value }; let own = await heard
-            guard here() else { return }; var lit = false; if let old, let new { net.back = true; net.landed = false; net.start = false; net.hop = false; net.turned = 0; net.focus = 0; net.left = old; net.ahead = new; if !player.isMuted || Tape.test { Swell.shared.begin(home: true, film: own) }; net.recall = true
+            guard here() else { return }; var lit = false; if let old, let new { net.back = true; net.met = true; net.landed = false; net.start = false; net.hop = false; net.turned = 0; net.focus = 0; net.left = old; net.ahead = new; if !player.isMuted || Tape.test { Swell.shared.begin(home: true, film: own) }; net.recall = true
                 let l = Date(); while !net.lit, here(), -l.timeIntervalSinceNow < 0.4 { try? await Task.sleep(for: .milliseconds(4)) }; lit = net.lit }
             guard here() else { return }; guard lit else { Swell.shared.end(); net.recall = false; show.end(); return upward() }
             if Self.trace { print(String(format: "HOME lens after %.2f s", -from.timeIntervalSinceNow)) }; try? await Task.sleep(for: .milliseconds(50)); net.recall = false; let w = Date()
@@ -401,7 +401,7 @@ final class PlayerModel: ObservableObject {
     var wide: Bool { picture.contains("HDR") || picture.contains("Dolby Vision") || picture.contains("HLG") }
     /// The pictures for the light: the very frame on screen now, then any small one from nearby, then the real frame ahead the moment it can be decoded.
     @MainActor private func travel(to t: Double, _ mine: Int, here: Bool, hop: Bool) {
-        net.hop = hop; net.was = nil; net.will = nil; if !net.travelling { net.left = nil }; net.ahead = nil
+        net.met = false; net.hop = hop; net.was = nil; net.will = nil; if !net.travelling { net.left = nil }; net.ahead = nil
         Task { @MainActor [weak self] in
             if here { try? await Task.sleep(for: .milliseconds(320)) }; guard let self, self.turn == mine, self.seeking else { return }   // what is already here needs no journey
             let lamp = Lamp.shared, reel = self.net.reel; if !self.net.travelling { self.net.left = await self.see() }; guard self.turn == mine, self.seeking else { if self.turn == mine, !self.net.waiting { self.net.ease() }; return }; self.net.travelling = true
@@ -597,7 +597,7 @@ final class PlayerModel: ObservableObject {
         Task { @MainActor [weak self] in
             if Self.trace { print(String(format: "partner there after %.0f ms", -from.timeIntervalSinceNow * 1000)) }
             // Behind the light it collects just enough to run on without a stop. Left to itself, macOS would wait up to a second longer
-            let there = Date(); while let self, self.turn == mine, self.partner === q, !self.net.lit && -from.timeIntervalSinceNow < 0.5 || !hop && self.net.lit && !self.net.heavy && -there.timeIntervalSinceNow < 3.4 || self.swift && (!self.enough(t) && -there.timeIntervalSinceNow < 1.2 || !self.warm && -there.timeIntervalSinceNow < 0.7) { try? await Task.sleep(for: .milliseconds(5)) }
+            self?.net.met = true; let there = Date(); while let self, self.turn == mine, self.partner === q, !self.net.lit && -from.timeIntervalSinceNow < 0.5 || !hop && self.net.lit && !self.net.heavy && -there.timeIntervalSinceNow < 4.8 || self.swift && (!self.enough(t) && -there.timeIntervalSinceNow < 1.2 || !self.warm && -there.timeIntervalSinceNow < 0.7) { try? await Task.sleep(for: .milliseconds(5)) }
             guard let self, self.turn == mine, self.partner === q, self.visible, !self.leaving else { return }
             let last = self.fader; self.net.running = false; self.detach(); self.partner = nil; self.player = q; self.base = nil; self.attach(); self.fader = Fader(q, 0); self.net.adopt(i, eye); self.engine?.settle()
             self.watch = i.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { if i.status == .failed { self?.fail(i.error?.localizedDescription ?? "Playback failed.") } } }
@@ -634,7 +634,7 @@ extension PlayerModel {
         guard crossing == nil, visible, !leaving, !homing, ready, error == nil, !show.on, !swapping, !reopening else { return }
         if nipping { unnip() }; let was = min(target ?? clock, duration - 0.5), from = Date(), on = playing; resting?.cancel(); resting = nil; later?.cancel(); drop(); turn += 1; let mine = turn
         crossing = a; seeking = true; resume = true; playing = true; target = nil; aimedAt = nil; forget?.cancel(); past = nil; left = nil; net.aim = nil; glimpse?.cancel(); glimpsing = -1; stream?.hint(-1); hide?.cancel(); controls = false; if tray != .none { withAnimation(Motion.tuck) { tray = .none } }
-        net.recall = false; net.start = false; net.hop = false; net.way = 1; net.left = nil; net.ahead = nil; net.running = on; net.stage?(a.q)
+        net.recall = false; net.met = false; net.start = false; net.hop = false; net.way = 1; net.left = nil; net.ahead = nil; net.running = on; net.stage?(a.q)
         voice?.cancel(); voice = nil; Tape.shared.drop(wind); wind = nil; fader.sink(over: 1.25); if on, let e = engine, let tb = player.currentItem?.timebase { let f = fader; Tape.shared.leave(e, at: was, { CMTimebaseGetTime(tb).seconds }) { f.glide(to: 0, over: 0.07) } }
         func here() -> Bool { turn == mine && visible && !leaving && crossing === a }
         Task { @MainActor in
@@ -644,8 +644,8 @@ extension PlayerModel {
             while here(), !a.ready, a.failed == nil, -from.timeIntervalSinceNow < 45 { if net.heavy, player.rate > 0 { net.running = false; player.pause() }; try? await Task.sleep(for: .milliseconds(8)) }   // under the full blur the old one rests, and leaves the line to the new one
             guard here() else { return crossed(a) }
             guard a.ready, !a.off, let i = a.item, let o = a.eye else { self.back(to: was, mine, first, on: on); return back(a.off ? nil : a.failed ?? "This episode takes too long to load.") }
-            if let e = a.engine { wind = Tape.shared.arrive(e, at: a.at) { i.timebase.map { CMTimebaseGetTime($0).seconds } ?? a.at } }; let z0 = size(player.currentItem, engine), z1 = size(i, a.engine); net.was = (net.aspect, crop); net.will = z0 == z1 || z1.height <= 0 ? (net.aspect, crop) : (z1.width / z1.height, 0); net.ahead = a.view; let there = Date(); if let e = a.engine, let x = await taste(a.at, a.at + 10, of: e).first, here() { Swell.shared.room(x) }
-            while here(), !a.off, !net.lit && -there.timeIntervalSinceNow < 0.5 || net.lit && !net.heavy && -there.timeIntervalSinceNow < 3.6 { try? await Task.sleep(for: .milliseconds(5)) }
+            if let e = a.engine { wind = Tape.shared.arrive(e, at: a.at) { i.timebase.map { CMTimebaseGetTime($0).seconds } ?? a.at } }; let z0 = size(player.currentItem, engine), z1 = size(i, a.engine); net.was = (net.aspect, crop); net.will = z0 == z1 || z1.height <= 0 ? (net.aspect, crop) : (z1.width / z1.height, 0); net.ahead = a.view; net.met = true; let there = Date(); if let e = a.engine, let x = await taste(a.at, a.at + 10, of: e).first, here() { Swell.shared.room(x) }
+            while here(), !a.off, !net.lit && -there.timeIntervalSinceNow < 0.5 || net.lit && !net.heavy && -there.timeIntervalSinceNow < 4.8 { try? await Task.sleep(for: .milliseconds(5)) }
             guard here() else { return crossed(a) }; if a.off { self.back(to: was, mine, first, on: on); return back(nil) }; take(a, i, o, mine, taken); if Self.trace || Ahead.trace { print(String(format: "cross: the next one takes over after %.2f s, from %.2f", -from.timeIntervalSinceNow, a.at)); let c = a.at; Task { @MainActor in while turn == mine, clock < c + 0.02, -from.timeIntervalSinceNow < 12 { try? await Task.sleep(for: .milliseconds(4)) }; let run = -from.timeIntervalSinceNow; while turn == mine, net.lit, -from.timeIntervalSinceNow < 15 { try? await Task.sleep(for: .milliseconds(8)) }; print(String(format: "cross: moves after %.2f s, sharp after %.2f s", run, -from.timeIntervalSinceNow)) } }
         }
     }
@@ -805,18 +805,20 @@ struct DoubleD: Shape {
 }
 
 /// The formats in the line of facts, drawn like Apple's TV app does.
+/// The signs for 4K, HDR and Dolby are Apple's own pictures, the ones its TV app shows. They are part of every Mac and are read from there; where they are missing, the word stands in a frame.
 struct Badges: View {
     let labels: [String]; var k: CGFloat = 1, all = false   // all: also what is nothing special, like 1080p and surround
+    private static let shelf = Bundle(path: "/System/Library/PrivateFrameworks/VideosUI.framework"); private static var known: [String: NSImage?] = [:]
+    @MainActor private static func sign(_ n: String) -> NSImage? { if let i = known[n] { return i }; let i = shelf?.image(forResource: n); i?.isTemplate = true; known[n] = i; return i }
     var body: some View { let l = Formats.proud(labels)
         HStack(spacing: 8 * k) {
-            if l.contains("4K") { Text("4K").font(.system(size: 10 * k, weight: .bold)).foregroundStyle(.black).padding(.horizontal, 5 * k).frame(height: 13 * k).background(.white, in: RoundedRectangle(cornerRadius: 3 * k, style: .continuous)) }
-            else if all, let r = labels.first, !r.isEmpty { line(r) }
-            ForEach(l.filter { $0.hasPrefix("H") }, id: \.self) { line($0) }
-            if l.contains("Dolby Vision") { dolby("VISION") }; if l.contains(where: { $0.contains("Atmos") }) { dolby("ATMOS") } else if all, labels.contains("Surround") { line("Surround") }
+            if l.contains("4K") { mark("4k_mask", "4K") } else if all, let r = labels.first, !r.isEmpty { Self.line(r, k) }
+            ForEach(l.filter { $0.hasPrefix("H") }, id: \.self) { mark($0 == "HDR10+" ? "hdr10+_mask" : $0.hasPrefix("HDR") ? "hdr_mask" : "", $0) }
+            if l.contains("Dolby Vision") { mark("dolbyvision_mask", "Dolby Vision", 13) }; if l.contains(where: { $0.contains("Atmos") }) { mark("dolbyatmos_mask", "Dolby Atmos", 13) } else if all, labels.contains("Surround") { Self.line("Surround", k) }
         }.fixedSize()
     }
-    private func line(_ t: String) -> some View { Text(t).font(.system(size: 9 * k, weight: .bold)).padding(.horizontal, 4 * k).frame(height: 13 * k).overlay { RoundedRectangle(cornerRadius: 3 * k, style: .continuous).strokeBorder(.white, lineWidth: k > 1.3 ? 1.5 : 1) } }
-    private func dolby(_ n: String) -> some View { VStack(spacing: 0.5 * k) { HStack(spacing: 2 * k) { DoubleD().frame(width: 9.4 * k, height: 6.5 * k); Text("Dolby").font(.system(size: 8.5 * k, weight: .semibold)) }; Text(n).font(.system(size: 6 * k, weight: .semibold)).tracking(0.7 * k) }.fixedSize().accessibilityElement(children: .ignore).accessibilityLabel("Dolby " + n.capitalized) }
+    @ViewBuilder private func mark(_ n: String, _ word: String, _ high: CGFloat = 12) -> some View { if let i = Self.sign(n) { Image(nsImage: i).renderingMode(.template).resizable().scaledToFit().frame(height: high * k).accessibilityLabel(word) } else { Self.line(word, k) } }
+    static func line(_ t: String, _ k: CGFloat = 1) -> some View { Text(t).font(.system(size: 9 * k, weight: .bold)).lineLimit(1).fixedSize().padding(.horizontal, 4 * k).frame(height: 12 * k).overlay { RoundedRectangle(cornerRadius: 2.6 * k, style: .continuous).strokeBorder(lineWidth: 1.1 * k) } }
 }
 private struct SpecsKey: EnvironmentKey { static let defaultValue: [String] = [] }
 private struct SceneKey: EnvironmentKey { static let defaultValue: CGImage? = nil }

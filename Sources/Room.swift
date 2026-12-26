@@ -126,8 +126,8 @@ struct StageView: View {
 
 /// A row of choices on one piece of clear glass. The light one flows to what you choose.
 struct Choice<T: Hashable>: View { let all: [(T, String)], on: T?, pick: (T) -> Void; @Namespace private var n
-    var body: some View { Group { HStack(spacing: 2) { ForEach(all, id: \.0) { v, t in Button { pick(v) } label: { Text(t).font(.system(size: 13, weight: .semibold)).lineLimit(1).fixedSize().foregroundStyle(on == v ? .black : .white).frame(maxWidth: .infinity).frame(height: 32).contentShape(Capsule())
-            .background { if on == v { Capsule().fill(.white.opacity(0.94)).matchedGeometryEffect(id: "on", in: n) } } }.buttonStyle(Press(deep: 0.97)).accessibilityAddTraits(on == v ? .isSelected : []) } }.padding(3).background(.white.opacity(0.10), in: .capsule) }.animation(Motion.calm ? nil : .spring(response: 0.42, dampingFraction: 0.8), value: on) } }
+    var body: some View { Group { HStack(spacing: 2) { ForEach(all, id: \.0) { v, t in Button { pick(v) } label: { Text(t).font(.system(size: 13, weight: .semibold)).lineLimit(1).fixedSize().foregroundStyle(.white.opacity(on == v ? 1 : 0.55)).frame(maxWidth: .infinity).frame(height: 32).contentShape(Capsule())
+            .background { if on == v { Capsule().fill(.white.opacity(0.18)).matchedGeometryEffect(id: "on", in: n) } } }.buttonStyle(Press(deep: 0.97)).accessibilityAddTraits(on == v ? .isSelected : []) } }.padding(3) }.animation(Motion.calm ? nil : .spring(response: 0.42, dampingFraction: 0.8), value: on) } }
 
 /// The stage and one row of choices, the same in Settings and beside a film. Apple's own sound is one of them. Whoever takes hold of a sound gets a stage of their own.
 struct StagePanel: View {

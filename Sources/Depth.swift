@@ -1,4 +1,5 @@
 import CoreImage
+import Vision
 import CoreML
 import MetalKit
 
@@ -6,7 +7,7 @@ import MetalKit
 final class Depth {
     static let shared = Depth()
     /// How the model's values become distances in this scene. It follows the film slowly, so nothing flickers.
-    struct Scale { var lo: Float, hi: Float, rank: [Float], tones: [Float] = [] }
+    struct Scale { var lo: Float, hi: Float, rank: [Float], tones: [Float] = [], face: Float? = nil, count = 0 }   // face: how near the largest face is
     private let q = DispatchQueue(label: "depth", qos: .userInitiated), lock = NSLock(), one = NSLock(); private var model: MLModel?, pool: CVPixelBufferPool?, asked = false, size = (518, 392), input = "image", output = "depth"
     private static let told = ProcessInfo.processInfo.environment["TEST_LAMP"] != nil; private(set) var took: [Double] = []
     /// macOS prepares a model for this chip once per place on the disk. So it gets one that stays the same, and a new version of the app doesn't have to wait those seconds again.
@@ -33,9 +34,11 @@ final class Depth {
         ci.render(i.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)).transformed(by: CGAffineTransform(scaleX: CGFloat(w) / e.width, y: CGFloat(h) / e.height), highQualityDownsample: true), to: b, bounds: CGRect(x: 0, y: 0, width: w, height: h), colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
         guard let f = try? MLDictionaryFeatureProvider(dictionary: [input: MLFeatureValue(pixelBuffer: b)]), let r = try? m.prediction(from: f), let d = r.featureValue(for: output)?.imageBufferValue else { return nil }
         CVPixelBufferLockBaseAddress(d, .readOnly); defer { CVPixelBufferUnlockBaseAddress(d, .readOnly) }; let W = CVPixelBufferGetWidth(d), H = CVPixelBufferGetHeight(d), row = CVPixelBufferGetBytesPerRow(d) / 2; guard CVPixelBufferGetPixelFormatType(d) == kCVPixelFormatType_OneComponent16Half, let p = CVPixelBufferGetBaseAddress(d)?.assumingMemoryBound(to: Float16.self) else { return nil }
-        var few: [Float] = []; few.reserveCapacity(W * H / 49 + 64); for y in stride(from: 3, to: H, by: 7) { for x in stride(from: 3, to: W, by: 7) { few.append(Float(p[y * row + x])) } }; few.sort(); let lo = few[few.count * 2 / 100], hi = max(few[few.count * 98 / 100], lo + 0.02), n = 128; let tones = Self.tones(b); if let o = scale?.tones, !o.isEmpty, !tones.isEmpty, zip(o, tones).reduce(0, { $0 + abs($1.0 - $1.1) }) > 0.55 { scale = nil; if Self.told { print("depth: the film cut to another shot") } }; var s = scale ?? Scale(lo: lo, hi: hi, rank: []); s.tones = tones; s.lo += (lo - s.lo) * 0.25; s.hi += (hi - s.hi) * 0.25
+        var few: [Float] = []; few.reserveCapacity(W * H / 49 + 64); for y in stride(from: 3, to: H, by: 7) { for x in stride(from: 3, to: W, by: 7) { few.append(Float(p[y * row + x])) } }; few.sort(); let lo = few[few.count * 2 / 100], hi = max(few[few.count * 98 / 100], lo + 0.02), n = 128; let tones = Self.tones(b); if let o = scale?.tones, !o.isEmpty, !tones.isEmpty, zip(o, tones).reduce(0, { $0 + abs($1.0 - $1.1) }) > 0.55 { scale = nil; if Self.told { print("depth: the film cut to another shot") } }; var s = scale ?? Scale(lo: lo, hi: hi, rank: []); s.tones = tones; let look = s.count % 8 == 0; s.count += 1; s.lo += (lo - s.lo) * 0.25; s.hi += (hi - s.hi) * 0.25
         var now = [Float](repeating: 0, count: n), k = 0; for b in 0..<n { let v = s.lo + (s.hi - s.lo) * Float(b) / Float(n - 1); while k < few.count, few[k] <= v { k += 1 }; now[b] = Float(k) / Float(few.count) }; s.rank = s.rank.isEmpty ? now : zip(s.rank, now).map { $0 + ($1 - $0) * 0.25 }; scale = s
         let g = Float(n - 1) / (s.hi - s.lo); var all = [Float16](repeating: 0, count: W * H); s.rank.withUnsafeBufferPointer { rank in all.withUnsafeMutableBufferPointer { out in for y in 0..<H { for x in 0..<W { let v = min(Float(n - 1), max(0, (Float(p[y * row + x]) - s.lo) * g)), a = min(n - 2, Int(v)), f = v - Float(a); out[y * W + x] = Float16(0.7 * v / Float(n - 1) + 0.3 * (rank[a] + (rank[a + 1] - rank[a]) * f)) } } } }
+        if look { let k = 640 / e.width, r = VNDetectFaceRectanglesRequest(), h = VNImageRequestHandler(ciImage: i.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)).transformed(by: CGAffineTransform(scaleX: k, y: k)), options: [:]); try? h.perform([r])   // where somebody's face is, the last look rests on it
+            if let f = (r.results ?? []).map(\.boundingBox).filter({ $0.height > 0.08 }).max(by: { $0.width * $0.height < $1.width * $1.height }) { var v: [Float16] = []; for y in stride(from: 0.3, through: 0.7, by: 0.1) { for x in stride(from: 0.3, through: 0.7, by: 0.1) { let a = min(W - 1, max(0, Int((f.minX + f.width * x) * CGFloat(W)))), c = min(H - 1, max(0, Int((1 - f.minY - f.height * y) * CGFloat(H)))); v.append(all[c * W + a]) } }; v.sort(); let z = Float(v[v.count / 2]); scale?.face = s.face.map { $0 + (z - $0) * 0.5 } ?? z } else { scale?.face = nil } }
         let t = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .r16Float, width: W, height: H, mipmapped: true); t.usage = .shaderRead; guard let o = device.makeTexture(descriptor: t) else { return nil }; o.replace(region: MTLRegionMake2D(0, 0, W, H), mipmapLevel: 0, withBytes: all, bytesPerRow: W * 2)
         if let c = queue.makeCommandBuffer(), let l = c.makeBlitCommandEncoder() { l.generateMipmaps(for: o); l.endEncoding(); c.commit() }
         if Self.told { lock.withLock { took.append(-j.timeIntervalSinceNow * 1000) } }; return o

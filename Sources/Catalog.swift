@@ -1,29 +1,38 @@
 import SwiftUI
+import Vision
+import Combine
 import ImageIO
+import CoreImage.CIFilterBuiltins
 
 struct Title: Codable, Identifiable, Hashable {
     let id: String, type: String, name: String
-    var poster: String?, background: String?, logo: String?, description: String?, releaseInfo: String?, imdbRating: String?, runtime: String?, genres: [String]?, released: String?
+    var poster: String?, background: String?, logo: String?, description: String?, releaseInfo: String?, imdbRating: String?, runtime: String?, genres: [String]?, released: String?, director: Loose?, story: String?   // the story as the lists have it, kept so that films can be compared
     var facts: String { [releaseInfo, runtime, genres?.prefix(2).joined(separator: ", "), (imdbRating ?? "").isEmpty ? nil : "IMDb \(imdbRating!)"].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "   ") }
 }
 extension Title {
     /// "Film · Action · Adventure", and below the story "2021 · 2h 35m · IMDb 8.0".
     var kind: String { ([type == "series" ? "TV Show" : "Film"] + (genres ?? []).prefix(2)).joined(separator: " · ") }
+    /// When it is from and how long it takes, and what IMDb gives it as long as nobody better has spoken.
+    var bare: String { [releaseInfo.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "–-")) }, runtime.map(Page.long)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
     var when: String { [releaseInfo.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "–-")) }, runtime.map(Page.long), (imdbRating ?? "").isEmpty ? nil : "IMDb \(imdbRating!)"].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
 }
-struct Row: Identifiable { let id: String, titles: [Title] }
+/// Names as the catalogue gives them: a list, one name, or nothing.
+struct Loose: Codable, Hashable { let list: [String]; init(from d: Decoder) throws { let c = try d.singleValueContainer(); list = (try? c.decode([String].self)) ?? (try? c.decode(String.self)).map { [$0] } ?? [] }; func encode(to e: Encoder) throws { var c = e.singleValueContainer(); try c.encode(list) } }
 
 /// Stremio's public catalogue. Needs no account.
 enum Catalog {
     private struct Page: Decodable { let metas: [Title]? }
     static func load(_ path: String) async throws -> [Title] {
-        let (d, _) = try await URLSession.shared.data(from: URL(string: "https://v3-cinemeta.strem.io/catalog/\(path).json")!)
+        let (d, _) = try await URLSession.shared.data(from: URL(string: path.hasPrefix("http") ? path : "https://v3-cinemeta.strem.io/catalog/\(path).json")!)
         var seen = Set<String>(); return (try JSONDecoder().decode(Page.self, from: d).metas ?? []).filter { seen.insert($0.id).inserted }
     }
     private struct One: Decodable { let meta: Title? }
+    /// The older half of the catalogue knows more, but the newest films only the newer one.
     static func details(_ t: Title) async -> Title {
-        guard (t.description ?? "").isEmpty, let u = URL(string: "https://v3-cinemeta.strem.io/meta/\(t.type)/\(t.id).json"), let (d, _) = try? await URLSession.shared.data(from: u) else { return t }
-        return (try? JSONDecoder().decode(One.self, from: d))?.meta ?? t
+        guard (t.description ?? "").isEmpty else { return t }
+        func ask(_ h: String) async -> Title? { guard let u = URL(string: "https://\(h).strem.io/meta/\(t.type)/\(t.id).json"), let (d, _) = try? await URLSession.shared.data(from: u) else { return nil }; return (try? JSONDecoder().decode(One.self, from: d))?.meta }
+        var x = await ask("v3-cinemeta") ?? t; guard (x.description ?? "").isEmpty || (x.imdbRating ?? "").isEmpty, let n = await ask("cinemeta-live") else { return x }
+        if (x.description ?? "").isEmpty { x.description = n.description }; if (x.imdbRating ?? "").isEmpty { x.imdbRating = n.imdbRating }; if (x.runtime ?? "").isEmpty { x.runtime = n.runtime }; if (x.genres ?? []).isEmpty { x.genres = n.genres }; return x
     }
     static func search(_ q: String) async throws -> [Title] {
         var ok = CharacterSet.alphanumerics; ok.insert(charactersIn: "-._~"); let s = q.addingPercentEncoding(withAllowedCharacters: ok)!
@@ -32,28 +41,85 @@ enum Catalog {
     }
 }
 
+extension CGImage {
+    /// Without the empty space some names have around them, so that the lines above and below stand equally far from every one of them.
+    var trimmed: CGImage {
+        let w = min(320, width), h = max(1, height * w / max(1, width)); var a = [UInt8](repeating: 0, count: w * h)
+        guard alphaInfo != .none, alphaInfo != .noneSkipLast, alphaInfo != .noneSkipFirst, let c = CGContext(data: &a, width: w, height: h, bitsPerComponent: 8, bytesPerRow: w, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: CGImageAlphaInfo.alphaOnly.rawValue) else { return self }
+        c.draw(self, in: CGRect(x: 0, y: 0, width: w, height: h)); var x0 = w, x1 = -1, y0 = h, y1 = -1
+        for y in 0..<h { for x in 0..<w where a[y * w + x] > 24 { x0 = min(x0, x); x1 = max(x1, x); y0 = min(y0, y); y1 = max(y1, y) } }; guard x1 > x0, y1 > y0 else { return self }
+        let k = CGFloat(width) / CGFloat(w), r = CGRect(x: CGFloat(x0) * k, y: CGFloat(y0) * k, width: CGFloat(x1 - x0 + 1) * k, height: CGFloat(y1 - y0 + 1) * k).insetBy(dx: -2, dy: -2).integral.intersection(CGRect(x: 0, y: 0, width: width, height: height)); return cropping(to: r) ?? self
+    }
+}
 /// Decodes images at the size they are shown and keeps at most 96 MB of them.
 final class Images {
-    static let shared = Images(); private let cache = NSCache<NSString, CGImage>()
+    static let shared = Images(); private let cache = NSCache<NSString, CGImage>(), seen = NSMapTable<NSString, CGImage>.strongToWeakObjects(), lock = NSLock()   // seen: whatever is still on the screen somewhere, without holding on to it
+    private func put(_ i: CGImage, _ key: String) { cache.setObject(i, forKey: key as NSString, cost: i.bytesPerRow * i.height); lock.withLock { seen.setObject(i, forKey: key as NSString) } }
     init() { cache.totalCostLimit = 96 << 20 }
+    /// Pictures never change, so what was fetched once stays on this Mac, up to 400 MB. The system's own store is so small that it never keeps a large one.
+    private let line: URLSession = { let c = URLSessionConfiguration.default; c.urlCache = URLCache(memoryCapacity: 2 << 20, diskCapacity: 400 << 20, directory: FileManager.default.urls(for: .cachesDirectory, in: .userDomainMask)[0].appendingPathComponent("AtmosCinema/pictures")); c.requestCachePolicy = .returnCacheDataElseLoad; c.httpMaximumConnectionsPerHost = 8; c.timeoutIntervalForRequest = 12; return URLSession(configuration: c) }()
+    private func fetch(_ u: URL, _ now: Bool) async -> Data? {
+        if u.isFileURL { return try? Data(contentsOf: u) }
+        for rest in [0, 700, 2500] { if rest > 0 { try? await Task.sleep(for: .milliseconds(rest)) }; guard !Task.isCancelled else { return nil }
+            if let (d, r) = try? await line.data(from: u, delegate: now ? First() : nil), let s = (r as? HTTPURLResponse)?.statusCode { if s == 200 { return d }; if s < 500, s != 429 { return nil } } }   // one that isn't there is not asked for again
+        return nil
+    }
     func forget(_ urls: [String?], _ px: Int) { for u in urls { if let u { cache.removeObject(forKey: "\(px)|\(u)" as NSString) } } }
-    func ready(_ url: String, _ px: Int) -> CGImage? { cache.object(forKey: "\(px)|\(url)" as NSString) }
-    func load(_ url: String, _ px: Int) async -> CGImage? {
+    fileprivate func keep(_ i: CGImage, _ name: String) { put(i, "0|\(name)") }
+    func ready(_ url: String, _ px: Int) -> CGImage? { let k = "\(px)|\(url)" as NSString; return cache.object(forKey: k) ?? lock.withLock { seen.object(forKey: k) } }
+    private final class First: NSObject, URLSessionTaskDelegate { func urlSession(_ s: URLSession, didCreateTask t: URLSessionTask) { t.priority = URLSessionTask.highPriority } }
+    /// `now`: for the film you are pointing at, ahead of everything else on the line.
+    func load(_ url: String, _ px: Int, now: Bool = false) async -> CGImage? {
         if let i = ready(url, px) { return i }
-        guard let u = URL(string: url), let (d, _) = try? await URLSession.shared.data(from: u), !Task.isCancelled else { return nil }
+        guard let u = URL(string: url), let d = await fetch(u, now), !Task.isCancelled else { return nil }
         let image = await Task.detached(priority: .userInitiated) { () -> CGImage? in
             guard let s = CGImageSourceCreateWithData(d as CFData, [kCGImageSourceShouldCache: false] as CFDictionary) else { return nil }
-            return CGImageSourceCreateThumbnailAtIndex(s, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: px, kCGImageSourceShouldCacheImmediately: true, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary) }.value
-        if let image { cache.setObject(image, forKey: "\(px)|\(url)" as NSString, cost: image.bytesPerRow * image.height) }
+            return CGImageSourceCreateThumbnailAtIndex(s, 0, [kCGImageSourceCreateThumbnailFromImageAlways: true, kCGImageSourceThumbnailMaxPixelSize: px, kCGImageSourceShouldCacheImmediately: true, kCGImageSourceCreateThumbnailWithTransform: true] as CFDictionary).map { url.contains("logo") ? $0.trimmed : $0 } }.value
+        if let image { put(image, "\(px)|\(url)") }
         return image
     }
 }
+extension Images {
+    private static let kit = CIContext(options: [.cacheIntermediates: false])
+    private static func name(_ url: String, _ s: CGSize) -> String { "\(Int(s.width))x\(Int(s.height)) 2 \(url)" }
+    func melted(ready url: String, _ s: CGSize) -> CGImage? { ready(Self.name(url, s), 0) }
+    /// A picture for a card with words on it, as Apple has them: towards the bottom it melts into its own soft light. Made once, in exactly the size it is shown.
+    func melted(_ url: String, _ s: CGSize) async -> CGImage? {
+        if let i = melted(ready: url, s) { return i }; guard let art = await load(url, Int(s.width * 2.2)), !Task.isCancelled else { return nil }
+        let out = await Task.detached(priority: .userInitiated) { () -> CGImage? in
+            let w = s.width * 2, h = s.height * 2, all = CGRect(x: 0, y: 0, width: w, height: h), k = max(w / CGFloat(art.width), h / CGFloat(art.height)) * 1.08; var i = CIImage(cgImage: art).transformed(by: .init(scaleX: k, y: k)); i = i.transformed(by: .init(translationX: (w - i.extent.width) / 2, y: (h - i.extent.height) / 2)).cropped(to: all)
+            func ramp(_ from: CGFloat, _ to: CGFloat, _ a: CIColor, _ b: CIColor) -> CIImage { let g = CIFilter.smoothLinearGradient(); g.point0 = CGPoint(x: 0, y: from); g.point1 = CGPoint(x: 0, y: to); g.color0 = a; g.color1 = b; return g.outputImage!.cropped(to: all) }
+            let f = CIFilter.maskedVariableBlur(); f.inputImage = i.clampedToExtent(); f.mask = ramp(h * 0.08, h * 0.4, .white, .black); f.radius = Float(h * 0.11); guard let soft = f.outputImage?.cropped(to: all) else { return art }
+            return Self.kit.createCGImage(ramp(0, h * 0.5, CIColor(red: 0, green: 0, blue: 0, alpha: 0.42), CIColor(red: 0, green: 0, blue: 0, alpha: 0)).composited(over: soft), from: all, format: .RGBA8, colorSpace: CGColorSpace(name: CGColorSpace.sRGB)) }.value
+        if let out { keep(out, Self.name(url, s)) }; return out
+    }
+}
+/// Some pictures already have the film's name in them. Then it is not written on them a second time. The Mac reads the picture once and remembers the answer.
+enum Written {
+    private static var known = UserDefaults.standard.dictionary(forKey: "written") as? [String: Bool] ?? [:]
+    @MainActor static func has(_ t: Title) -> Bool? { known[t.id] }
+    @MainActor static func read(_ t: Title, _ i: CGImage?) async -> Bool {
+        if let k = known[t.id] { return k }; guard let i else { return false }; let name = t.name
+        let yes = await Task.detached(priority: .utility) { () -> Bool in
+            var r = RecognizeTextRequest(); r.recognitionLevel = .accurate; r.usesLanguageCorrection = false; r.minimumTextHeightFraction = 0.04
+            func plain(_ s: String) -> [String] { s.lowercased().folding(options: .diacriticInsensitive, locale: nil).split { !$0.isLetter && !$0.isNumber }.map(String.init) }
+            let words = Set(plain(name).filter { $0.count > 2 && !["the", "and"].contains($0) }), seen = Set(((try? await r.perform(on: i)) ?? []).flatMap { plain($0.topCandidates(1).first?.string ?? "") }); return !words.isEmpty && Double(words.intersection(seen).count) / Double(words.count) >= 0.5 }.value
+        known[t.id] = yes; UserDefaults.standard.set(known, forKey: "written"); return yes
+    }
+}
+/// A picture that arrives late settles into its place.
+extension AnyTransition { static var focus: AnyTransition { Motion.calm ? .identity : AnyTransition(.blurReplace) }   // words that change go out of focus and the new ones come into it
+    static var settle: AnyTransition { Motion.calm ? .identity : .asymmetric(insertion: .scale(scale: 1.07).combined(with: .opacity), removal: .identity) } }
 final class ImageBox: ObservableObject {
+    init(melted url: String, _ s: CGSize) { if let i = Images.shared.melted(ready: url, s) { image = i; key = url } }
+    @MainActor func melt(_ url: String, _ s: CGSize) async { guard key != url || image == nil else { return }; key = url; let i = await Images.shared.melted(url, s); if key == url, !Task.isCancelled { withAnimation(Motion.rise) { image = i } } else if key == url { key = "" } }
     @Published var image: CGImage?; private var key = ""
+    init() {}
+    init(_ url: String, _ px: Int) { if let i = Images.shared.ready(url, px) { image = i; key = url } }
     @MainActor func load(_ url: String?, _ px: Int, clear: Bool) async {
         guard let url, !url.isEmpty else { image = nil; return }; guard key != url else { return }; key = url
         if let i = Images.shared.ready(url, px) { image = i; return }; if clear { image = nil }
-        let i = await Images.shared.load(url, px); if key == url, !Task.isCancelled { image = i } else if key == url { key = "" }
+        let i = await Images.shared.load(url, px); if key == url, !Task.isCancelled { withAnimation(Motion.rise) { image = i } } else if key == url { key = "" }
     }
 }
 
@@ -71,6 +137,8 @@ enum Motion {
     static let rise = spring(0.44, 0.84)        // the player's controls coming up
     static let sink = spring(0.4, 1)            // and leaving
     static let travel = spring(0.6, 0.93)       // the camera
+    static let bloom = spring(0.5, 0.82)        // a poster rising out of its row into a card
+    static let fold = spring(0.36, 1)           // and going back into it
     /// Films changing places between home and search: one movement of the camera, with the outer ones a breath behind.
     static func flow(_ order: Int) -> Animation? { spring(0.62, 0.92)?.delay(Double(min(order, 8)) * 0.016) }
     /// Neighbours follow one another, closest first.
@@ -89,17 +157,23 @@ extension CGImage {
 }
 /// Everything a film shows on the wall.
 struct Tile { var title: Title, art: CGImage?, logo: CGImage?, dark = false, sharp = false, glow: CGImage? = nil }
-/// Home is one wall of films seen through a camera. Sideways is more of the same kind, up and down are other kinds, and opening a film flies into it.
+/// Where you are in the app and which film is in front of you. Home itself is in `Lobby`.
 final class Browser: ObservableObject {
-    static let near: CGFloat = 0.64, far: CGFloat = 0.27
+    static weak var shared: Browser?; init() { Self.shared = self }
     @Published var rows: [Row] = []
-    @Published var row = 0                    // counts on without end; the wall repeats in both directions
-    @Published var cols: [Int] = []           // where each row was left
-    @Published var zoom = Browser.near
-    @Published var pan = CGSize.zero          // follows the fingers
+    @Published var marquee: [Title] = []      // the films Home opens with
+    @Published var act = 0                    // which of them, counting on without end
+    @Published var coming: [Premiere] = []     // what comes next in every series you watch
+    @Published var news: [String: Premiere] = [:]   // the ones of them that are new, at the top of Home
+    var heard: AnyCancellable?, asking: Task<Void, Never>?
+    // what Home is doing under the pointer never makes the whole window draw itself again: it only tells the trailer
+    var eyed: Title? { didSet { if eyed != oldValue { cue?() } } }     // the film that has risen
+    var lone: Title? { didSet { if lone != oldValue { cue?() } } }     // the film that has the middle of the page to itself
+    var high = true { didSet { if high != oldValue { cue?() } } }      // whether the films at the top are still in view
+    var cue: (() -> Void)?
     @Published var tiles: [String: Tile] = [:]
     @Published var arrived = false
-    @Published var open: Title? { didSet { if open != oldValue { peek = false } } }
+    @Published var open: Title? { didSet { if open == nil, !trail.isEmpty { trail = []; MainActor.assumeIsolated { Perch.shared.trim(0, after: 800) } }; if open != oldValue { peek = false } } }
     @Published var guest: Title?              // a film opened from search
     @Published var searching = false
     @Published var query = ""
@@ -120,40 +194,52 @@ final class Browser: ObservableObject {
     @Published var strip = UserDefaults.standard.object(forKey: "strip") as? Bool ?? true { didSet { if ProcessInfo.processInfo.environment["SNAPSHOTS"] == nil { UserDefaults.standard.set(strip, forKey: "strip") } } }
     @Published var peek = false               // the sidebar lies over the page for a moment
     @Published var called: Title?             // a film opened from the history
+    @Published var trail: [Title] = []        // the films this one was reached through. The first is the one that was opened out of a place of its own
+    @Published var hop = false                // between two films: what belongs to a page is out of the way
+    var base: Title? { trail.first ?? open }
+    /// Into a film that stands close to this one. Its picture grows out of the strip over the page, and back leads to the film you came from.
+    @MainActor func go(on t: Title, _ i: Int, _ r: CGRect) {
+        guard let from = open, inside, !hop, t.id != from.id, !trail.contains(where: { $0.id == t.id }) else { return }; hop = true; Perch.shared.hop(t, i, r, self)
+        Task { @MainActor in async let l: Void = load(t, sharp: true); try? await Task.sleep(for: .milliseconds(20)); withAnimation(Motion.travel) { trail.append(from); open = tiles[t.id]?.title ?? t }; try? await Task.sleep(for: .milliseconds(340)); withAnimation(Motion.travel) { hop = false }; await l }
+    }
+    @MainActor private func goBack() {
+        guard !hop, let t = trail.last else { return }; Preview.shared.quiet = Date().addingTimeInterval(0.8); Perch.shared.door.at = nil; withAnimation(Motion.travel) { hop = true; trail.removeLast(); open = t }
+        Task { @MainActor in try? await Task.sleep(for: .milliseconds(340)); withAnimation(Motion.travel) { hop = false }; try? await Task.sleep(for: .milliseconds(420)); Perch.shared.trim(trail.count) }
+    }
     private(set) var under = Place.home       // what the settings were opened over
     var room = CGSize(width: 1280, height: 780)   // the whole window
     var side: CGFloat { strip ? Sidebar.wide : 0 }
-    var size: CGSize { room }   // the wall fills the window. The sidebar lies over it
-    var nudge: CGFloat { strip ? (room.width * 0.045).rounded() : 0 }   // the camera looks a little to the side, so the film in the middle stands clear of the words
     var inside: Bool { open != nil && place != .settings }   // a film has the whole window, so the sidebar makes room for it
     var shown: Bool { !inside || peek }   // the glass is always there, on the left or at the top. Only a film has the window to itself
     @MainActor func toggleStrip() { if inside { glance(!peek) } else { withAnimation(Motion.travel) { peek = false; strip.toggle() } } }
-    /// The kinds in the bar at the top are the rows of the wall. It goes the short way round.
-    @MainActor func show(kind k: Int) { guard !rows.isEmpty else { return }; let n = rows.count; var d = wrap(k - kind(row), n); if d > n / 2 { d -= n }; if place != .home || searching || open != nil { home() }; if d != 0 { go(row + d, cols[kind(row + d)]) } else if zoom < 0.4 { withAnimation(Motion.travel) { zoom = Self.near } } }
+    /// The bar at the top holds the way up and the rows by name.
+    var names: [String] { ["Home"] + rows.map(\.title) }
+    @MainActor func show(kind k: Int) { if place != .home || searching || open != nil { home() }; if k == 0 { Hall.shared.up() } else if k <= rows.count { Hall.shared.go(rows[k - 1].id) } }
     /// Everything a person has made.
     @MainActor func find(person n: String) { withAnimation(Motion.travel) { peek = false }; if !searching || open != nil { toggleSearch() }; Task { @MainActor in try? await Task.sleep(for: .milliseconds(250)); guard searching else { return }; query = n } }
-    /// The film whose trailer may run: the one you are in, or the one the wall rests on.
-    var stage: Title? { inside ? open : place == .home && !searching && arrived && zoom >= 0.4 && called == nil ? focus : nil }
+    /// The film whose trailer may run: the one you are in, the one that has risen, or the one at the top.
+    var stage: Title? { inside ? open : place == .home && !searching && arrived ? eyed ?? (high ? hero.flatMap { news[$0.id] == nil ? $0 : nil } : lone) : nil }
     @MainActor func glance(_ on: Bool) { guard on != peek else { return }; withAnimation(on ? Motion.rise : Motion.sink) { peek = on } }
     /// Settings come up over whatever is there, even a film, and go back down to it. The history closes the film first.
     @MainActor func turn(to p: Place) {
+        if p == .settings { Prefs.shared.go() }   // Settings again leads to the top of the page
         guard p != place || p == .history && open != nil else { return }; let film = open != nil && p == .settings, from = place
-        if !film { if searching { home() } }; under = p == .settings && from == .history ? .history : .home; withAnimation(Motion.travel) { if !film { open = nil }; place = p }
+        if !film { if searching { home() } }; under = p == .settings && from == .history ? .history : .home; if !film { Perch.shared.home(self) }; withAnimation(Motion.travel) { if !film { open = nil }; place = p }
     }
     /// Opens a film over the history. Back leads to the history again.
     @MainActor func call(_ t: Title) { called = t; Task { @MainActor in async let s: Void = load(t, sharp: true); try? await Task.sleep(for: .milliseconds(20)); withAnimation(Motion.travel) { open = t }; await s } }
-    private var find: Task<Void, Never>?, settle: Task<Void, Never>?, tidy: Task<Void, Never>?, ahead: Task<Void, Never>?, loading = Set<String>(), axis = 0, sum = CGSize.zero, speed: CGFloat = 0, grabbed = false, notch = Date.distantPast
+    private var find: Task<Void, Never>?, settle: Task<Void, Never>?, tidy: Task<Void, Never>?, ahead: Task<Void, Never>?, loading = Set<String>()
     func wrap(_ i: Int, _ n: Int) -> Int { ((i % n) + n) % n }
-    func kind(_ r: Int) -> Int { wrap(r, max(rows.count, 1)) }
-    func film(_ r: Int, _ c: Int) -> Title { let t = rows[kind(r)].titles; return t[wrap(c, t.count)] }
-    var focus: Title? { return rows.isEmpty ? nil : film(row, cols[kind(row)]) }
+    var hero: Title? { marquee.isEmpty ? nil : marquee[wrap(act, marquee.count)] }
+    var focus: Title? { eyed ?? hero }
 
     @MainActor func start() async {
         problem = nil
         let r = await Shelves.rows(Diary.shared.visits)
-        guard !r.isEmpty else { problem = "Couldn't load titles. Check your internet connection."; return }
-        cols = r.map { min(1, $0.titles.count - 1) }; rows = r; await load(film(0, cols[0]), sharp: true); look()
-        try? await Task.sleep(for: .milliseconds(500)); withAnimation(Motion.travel) { arrived = true }
+        guard !r.rows.isEmpty else { problem = "Couldn't load titles. Check your internet connection."; return }
+        rows = r.rows; marquee = r.lead; await take(Premiere.kept(Diary.shared.visits)); if let h = hero { await load(h, sharp: true) }; look()
+        try? await Task.sleep(for: .milliseconds(500)); withAnimation(Motion.travel) { arrived = true }; listen()
+        for x in r.rows { if let t = x.like { let near = await Alike.of(t, among: Array(Shelves.pool.values), leaving: Set(Diary.shared.visits.map(\.title.id)), calm: true); if near.count > 6, let k = rows.firstIndex(where: { $0.id == x.id }) { rows[k].titles = [t] + near.prefix(18) } } }   // what truly stands close to what you watched, worked out while the row is still out of sight
     }
     @MainActor func load(_ t: Title, sharp: Bool = false, little: Bool = false) async {
         if let x = tiles[t.id], x.sharp || !sharp { return }; guard loading.insert(t.id + (sharp ? "+" : "")).inserted else { return }; defer { loading.remove(t.id + (sharp ? "+" : "")) }
@@ -162,51 +248,57 @@ final class Browser: ObservableObject {
         if little { return }; let full = await f; if let x = tiles[t.id], x.sharp, !sharp { return }
         let glow = sharp ? await Task.detached(priority: .userInitiated) { art?.glow }.value : nil; tiles[t.id] = Tile(title: full, art: art, logo: logo, dark: dark, sharp: sharp, glow: glow)
     }
-    /// Loads what the camera can see, and forgets what is far away.
-    @MainActor private func look() {
-        guard let f = focus else { return }; let wide = zoom < 0.4 ? 3 : 2, tall = zoom < 0.4 ? 3 : 1; var keep = Set([f.id, guest?.id ?? "", called?.id ?? ""] + flow.map(\.title.id))
-        for r in (row - tall)...(row + tall) { let at = cols[kind(r)]; for c in (at - wide)...(at + wide) { let t = film(r, c); keep.insert(t.id); Task { @MainActor in await load(t) } } }
-        let next = seats().0.map(\.title); keep.formUnion(next.map(\.id)); let old = tiles.keys.filter { !keep.contains($0) }; if !old.isEmpty { var t = tiles; for k in old { t[k] = nil }; tiles = t }
-        ahead?.cancel(); ahead = Task { @MainActor in try? await Task.sleep(for: .milliseconds(900)); for t in next where tiles[t.id] == nil { guard !Task.isCancelled else { return }; await load(t, little: true) } }   // the films search will show, so it opens with every picture there
-        Task { @MainActor in try? await Task.sleep(for: .milliseconds(450)); if focus == f { await load(f, sharp: true) } }
+    /// Loads the films at the top and the ones search opens with, and forgets the rest.
+    @MainActor func look() {
+        let n = marquee.count; guard n > 0 else { return }; let now = [0, 1, -1].map { marquee[wrap(act + $0, n)] }, next = seats().map(\.title)
+        let keep = Set((now + next + rows.filter { $0.look == .single }.flatMap(\.titles) + flow.map(\.title) + [guest, called, open, eyed].compactMap { $0 } + trail + Perch.shared.cards.map(\.title)).map(\.id)), old = tiles.keys.filter { !keep.contains($0) }; if !old.isEmpty { var t = tiles; for k in old { t[k] = nil }; tiles = t }
+        ahead?.cancel(); ahead = Task { @MainActor in for t in now { guard !Task.isCancelled else { return }; await load(t, sharp: true) }; try? await Task.sleep(for: .milliseconds(900)); for t in next where tiles[t.id] == nil { guard !Task.isCancelled else { return }; await load(t, little: true) } }
     }
-    @MainActor private func drop(_ t: Title) { if t != called, t != focus, t != guest, !flow.contains(where: { $0.title.id == t.id }) { tiles[t.id] = nil } }
-    @MainActor func go(_ r: Int, _ c: Int, near: Bool = false) {
-        guard !rows.isEmpty else { return }
-        withAnimation(Motion.travel) { row = r; cols[kind(r)] = c; pan = .zero; if near { zoom = Self.near } }; look()
+    @MainActor private func drop(_ t: Title) { if t != called, t != guest, !marquee.contains(t), !rows.contains(where: { $0.look == .single && $0.titles.first == t }), !flow.contains(where: { $0.title.id == t.id }) { tiles[t.id] = nil } }
+    /// The next film at the top.
+    @MainActor func turn(by d: Int) { guard d != 0, open == nil, marquee.count > 1 else { return }; withAnimation(Motion.travel) { act += d }; look() }
+    /// The arrow keys: along the row you are in, and from row to row.
+    @MainActor func move(_ dx: Int, _ dy: Int) {
+        guard open == nil, place == .home, !rows.isEmpty else { return }; if dx != 0 { return high ? turn(by: dx) : Hall.shared.walk(dx, self) }
+        let to = high ? (dy > 0 ? 0 : -1) : Hall.shared.mark.row + dy; if to < 0 { Hall.shared.up() } else if to < rows.count { Hall.shared.go(rows[to].id) }
     }
-    @MainActor func move(_ dx: Int, _ dy: Int) { guard open == nil, place == .home, !rows.isEmpty else { return }; go(row + dy, cols[kind(row + dy)] + dx) }
-    @MainActor func tap(_ r: Int, _ c: Int) { guard open == nil else { return }; if r == row, c == cols[kind(r)], zoom > 0.4 { enter() } else { go(r, c, near: true) } }
-    @MainActor func enter() { guard let f = focus, open == nil else { return }
-        withAnimation(Motion.travel) { pan = .zero; zoom = Self.near; open = f } }
+    @MainActor func enter() { if let c = Perch.shared.top, c.up { raise(c.title, from: c.seat) } else if high, let h = hero { raise(h, from: nil) } }
+    /// Opens a film out of its row, or out of the top of Home. The same picture grows until it fills the window, and goes back to where it came from.
+    @MainActor func raise(_ t: Title, from s: Hall.Seat?, veil: CGImage? = nil) {
+        guard open == nil, place == .home, !searching else { return }; let c = Perch.shared.ready(t, s, self, veil: veil); if tiles[t.id]?.sharp != true, let x = c.tile { tiles[t.id] = x }; let full = tiles[t.id]?.title ?? t
+        Task { @MainActor in async let l: Void = learn(t); try? await Task.sleep(for: .milliseconds(20)); withAnimation(Motion.travel) { open = full; Perch.shared.opened() }; eyed = nil; await l }
+    }
+    /// Picture and words of a film, whichever of them is still missing.
+    @MainActor private func learn(_ t: Title) async { await load(t, sharp: true); if (tiles[t.id]?.title.description ?? "").isEmpty { let f = await Catalog.details(t); tiles[t.id]?.title = f } }
+    /// A new row right below this one, with what stands closest to a film. As often as you like.
+    @MainActor func grow(_ t: Title, below r: String?) {
+        let id = "Like \(t.name)"; Perch.shared.lower(); if rows.contains(where: { $0.id == id }) { return Hall.shared.go(id) }
+        Task { @MainActor in let near = await Alike.of(t, among: Array(Shelves.pool.values), leaving: []); guard near.count > 3, !rows.contains(where: { $0.id == id }) else { return }
+            withAnimation(Motion.travel) { rows.insert(Row(id: id, titles: [t] + near.prefix(18), look: .near, like: t), at: (rows.firstIndex { $0.id == r } ?? -1) + 1) }; try? await Task.sleep(for: .milliseconds(60)); Hall.shared.go(id) }
+    }
     /// A film in search grows from its seat until it fills the window.
     @MainActor func enter(_ p: Drift) { guard searching, open == nil, !p.gone else { return }; flying = p.id; guest = p.title; Task { @MainActor in await load(p.title, sharp: true) }; withAnimation(Motion.travel) { open = p.title } }
     @MainActor func enter(found t: Title) { if let p = flow.first(where: { $0.title.id == t.id && !$0.gone }) { return enter(p) }; let p = Drift(id: "s/" + t.id, title: t, park: 1); flow.append(p); Task { @MainActor in try? await Task.sleep(for: .milliseconds(20)); enter(p) } }
     @MainActor func home() {
-        find?.cancel(); query = ""; if !flow.isEmpty { gather() }; under = .home; withAnimation(Motion.travel) { open = nil; place = .home; searching = false; pan = .zero; spread = false; launching = false; nothing = "" }
+        find?.cancel(); query = ""; if open != nil { Perch.shared.home(self) }; under = .home; withAnimation(Motion.travel) { open = nil; place = .home; searching = false; spread = false; launching = false; nothing = "" }
         settle?.cancel(); guard !flow.isEmpty else { return }
-        settle = Task { @MainActor in try? await Task.sleep(for: .milliseconds(1100)); guard !Task.isCancelled, !spread else { return }; flow = []; found = false; flying = nil; results = []; guest = nil; look() }   // home, and the wall's own pictures take over again
+        settle = Task { @MainActor in try? await Task.sleep(for: .milliseconds(1100)); guard !Task.isCancelled, !spread else { return }; flow = []; found = false; flying = nil; results = []; guest = nil; look() }   // home again, and the films of the search are let go
     }
-    /// Finds out where every film in view lives, and which seat it gets. On the wall it is the block around the film in the middle, so going to search is nothing but the camera moving back.
-    @MainActor private func seats() -> ([Drift], String?) {
-        guard !rows.isEmpty else { return ([], nil) }; let n = Flow.count(room.width), c = Flow.cell(CGSize(width: max(200, room.width - side), height: room.height), room.width), lines = max(3, Int(((size.height - Flow.top) / (c.height + Flow.gap)).rounded(.up))), window = CGRect(x: -side, y: 0, width: room.width, height: room.height); var full: String?, all: [Drift] = []
-        let z = zoom, w = size.width * z, h = size.height * z, gx = 22 * min(1, z * 1.6), gy: CGFloat = z < 0.4 ? 46 : 66, left = (n - 1) / 2; full = "\(row)/\(cols[kind(row)])"
-            for r in (row - 4)...(row + max(4, lines)) { let at = cols[kind(r)]
-                for k in (at - 4)...(at + max(4, n)) { let x = size.width / 2 + nudge + CGFloat(k - at) * (w + gx), y = size.height / 2 + CGFloat(r - row) * (h + gy), f = CGRect(x: x - w / 2 - side, y: y - h / 2, width: w, height: h), i = r - row + 1, j = k - at + left, seated = i >= 0 && i < lines && j >= 0 && j < n
-                    if seated || f.intersects(window) { all.append(Drift(id: "\(r)/\(k)", title: film(r, k), home: f, depth: (x - size.width / 2) / size.width, big: z >= 0.4, quiet: r != row && z >= 0.4, seat: seated ? i * n + j : nil)) } } }
-        // a film has only one seat. Seats that lie outside the picture on the wall go to the next film along that isn't there yet
-        var used = Set(all.filter { $0.home!.intersects(window) && $0.seat != nil }.map(\.title.id)), ids = Set(all.map(\.id)); let twin = all.indices.filter { all[$0].seat != nil && !all[$0].home!.intersects(window) }
-        for i in twin { if used.insert(all[i].title.id).inserted { continue }; let part = all[i].id.split(separator: "/"), r = Int(part[0])!, k = Int(part[1])!; for d in 1..<rows[kind(r)].titles.count { let t = film(r, k + d), id = "\(r)/\(k + d)"; if !used.contains(t.id), !ids.contains(id) { let f = all[i].home!; used.insert(t.id); ids.insert(id); all[i] = Drift(id: id, title: t, home: f.offsetBy(dx: CGFloat(d) * (f.width + 22 * min(1, zoom * 1.6)), dy: 0), depth: all[i].depth, big: all[i].big, quiet: all[i].quiet, seat: all[i].seat); break } } }
-        return (all, full)
+    /// The films search opens with: the first of every row, then the second, so there is something of everything.
+    @MainActor private func seats() -> [Drift] {
+        let n = Flow.count(room.width), c = Flow.cell(CGSize(width: max(200, room.width - side), height: room.height), room.width), many = n * max(3, Int(((room.height - Flow.top) / (c.height + Flow.gap)).rounded(.up))); var used = Set<String>(), out: [Title] = []
+        for i in 0..<30 { for r in rows where out.count < many && i < r.titles.count { let t = r.titles[i]; if !(t.background ?? "").isEmpty, used.insert(t.id).inserted { out.append(t) } } }
+        return out.enumerated().map { Drift(id: "h/" + $1.id, title: $1, seat: $0) }
     }
+    /// They wait below the window. A film you search from is the first of them, and shrinks into its place.
     @MainActor private func gather() {
-        var (all, full) = seats(); if flow.isEmpty { if open != nil, let full, let k = all.firstIndex(where: { $0.id == full }) { all[k].start = CGRect(x: -side, y: 0, width: room.width, height: room.height); launching = true }; flow = all }
-        else { let now = Dictionary(all.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }); for k in flow.indices { let q = now[flow[k].id]; flow[k].home = q?.home; flow[k].depth = q?.depth ?? 0 } }   // the window may have changed its shape meanwhile
-        for p in all where tiles[p.title.id] == nil { let t = p.title; Task { @MainActor in await load(t, little: true) } }
+        guard flow.isEmpty else { return }; var all = seats()
+        if place == .home, let t = open { all.removeAll { $0.title.id == t.id }; if !all.isEmpty { all.removeLast() }; all.insert(Drift(id: "h/" + t.id, title: t, start: CGRect(x: -side, y: 0, width: room.width, height: room.height)), at: 0); for k in all.indices { all[k].seat = k }; launching = true; Perch.shared.clear() } else { Perch.shared.lower() }
+        flow = all; for p in all where tiles[p.title.id] == nil { let t = p.title; Task { @MainActor in await load(t, little: true) } }
     }
-    @MainActor func back() { if place == .settings { withAnimation(Motion.travel) { place = under } } else if place == .history, open == nil { withAnimation(Motion.travel) { place = .home } } else if open != nil { withAnimation(Motion.travel) { open = nil } } else if searching { home() } else if zoom < 0.4 { withAnimation(Motion.travel) { zoom = Self.near } } }
+    @MainActor func back() { if place == .settings { withAnimation(Motion.travel) { place = under } } else if place == .history, open == nil { withAnimation(Motion.travel) { place = .home } } else if open != nil { if !trail.isEmpty { return goBack() }; if !searching { Perch.shared.home(self) }; withAnimation(Motion.travel) { open = nil } } else if searching { home() } }
     @MainActor func toggleSearch() {
-        if place != .home { under = .home; withAnimation(Motion.travel) { place = .home; if called == open { open = nil } }; if searching { return } }
+        if place != .home { under = .home; withAnimation(Motion.travel) { place = .home; if called == base { open = nil } }; if searching { return } }
         if searching { return open == nil ? home() : withAnimation(Motion.travel) { open = nil } }; settle?.cancel(); results = []; found = false; nothing = ""; sink = flow.isEmpty ? 0 : sink; if flow.isEmpty { gather() }
         withAnimation(Motion.travel) { open = nil; searching = true }
         Task { @MainActor in try? await Task.sleep(for: .milliseconds(20)); guard searching else { return }; withAnimation(Motion.travel) { spread = true; launching = false } }   // first they stand exactly where they were, then they move
@@ -221,29 +313,15 @@ final class Browser: ObservableObject {
             guard !Task.isCancelled, searching else { return }; var to: [String: Int] = [:]
             for (i, t) in new.enumerated() { if let k = flow.firstIndex(where: { $0.title.id == t.id && to[$0.id] == nil }) { to[flow[k].id] = i } else { to["s/" + t.id] = i; flow.append(Drift(id: "s/" + t.id, title: t, park: i)) } }
             try? await Task.sleep(for: .milliseconds(20)); guard !Task.isCancelled, searching else { return }; var f = flow
-            for k in f.indices { let i = to[f[k].id]; if i == nil, f[k].seat == nil, f[k].home == nil { f[k].park = f[k].place ?? f[k].park; f[k].gone = true } else { f[k].gone = false }; f[k].place = i }
+            for k in f.indices { let i = to[f[k].id]; if i == nil, f[k].seat == nil { f[k].park = f[k].place ?? f[k].park; f[k].gone = true } else { f[k].gone = false }; f[k].place = i }
             turn += 1; withAnimation(Motion.travel) { results = new; found = true; nothing = ""; flow = f }; clean()
             try? await Task.sleep(for: .milliseconds(1000)); for t in new.dropFirst(16) { guard !Task.isCancelled, searching else { return }; await load(t, little: true) } }
     }
     /// Films that have left the picture are let go.
-    @MainActor private func clean() { tidy?.cancel(); tidy = Task { @MainActor in try? await Task.sleep(for: .milliseconds(1000)); guard !Task.isCancelled, spread else { return }; let out = flow.filter { $0.gone || !found && $0.seat == nil && $0.home == nil && $0.id != flying }; guard !out.isEmpty else { return }; flow.removeAll { p in out.contains { $0.id == p.id } }; if !found { results = [] }; out.map(\.title).forEach(drop) } }
-    // MARK: camera
-    @MainActor func pinch(_ m: CGFloat, from z: CGFloat) { guard open == nil, !searching else { return }; zoom = min(max(z * m, 0.2), 0.95) }
-    @MainActor func pinched() { guard open == nil, !searching else { return }; if zoom > 0.78 { enter() } else { withAnimation(Motion.travel) { zoom = zoom > 0.44 ? Self.near : Self.far }; look() } }
-    /// The wall moves with the fingers along one axis, then glides to the nearest film.
+    @MainActor private func clean() { tidy?.cancel(); tidy = Task { @MainActor in try? await Task.sleep(for: .milliseconds(1000)); guard !Task.isCancelled, spread else { return }; let out = flow.filter { $0.gone || !found && $0.seat == nil && $0.id != flying }; guard !out.isEmpty else { return }; flow.removeAll { p in out.contains { $0.id == p.id } }; if !found { results = [] }; out.map(\.title).forEach(drop) } }
+    /// Home scrolls as any page on the Mac does. A film that has risen goes back into its row at the first touch.
     @MainActor func scroll(_ e: NSEvent) -> Bool {
-        guard open == nil, place == .home, !searching, !rows.isEmpty else { return false }
         if place == .history, open == nil { return Past.hand.scroll(e) }
-        if e.phase.isEmpty, e.momentumPhase.isEmpty {   // a mouse wheel turns in steps
-            let d = abs(e.scrollingDeltaX) > abs(e.scrollingDeltaY) ? (e.scrollingDeltaX, 0.0) : (0.0, e.scrollingDeltaY); guard abs(d.0) + abs(d.1) > 0.3, -notch.timeIntervalSinceNow > 0.22 else { return true }; notch = Date(); move(d.0 == 0 ? 0 : d.0 < 0 ? 1 : -1, d.1 == 0 ? 0 : d.1 < 0 ? 1 : -1); return true }
-        if !e.momentumPhase.isEmpty { return true }
-        if e.phase.contains(.began) || e.phase.contains(.mayBegin) { axis = 0; sum = .zero; speed = 0; grabbed = true }
-        guard grabbed else { return true }; sum.width += e.scrollingDeltaX; sum.height += e.scrollingDeltaY
-        if axis == 0, max(abs(sum.width), abs(sum.height)) > 6 { axis = abs(sum.width) > abs(sum.height) ? 1 : 2 }
-        let side = axis == 1, cell = (side ? size.width : size.height) * zoom, at = side ? cols[kind(row)] : row
-        if axis > 0, e.phase.contains(.changed) { let d = side ? e.scrollingDeltaX : e.scrollingDeltaY; speed = speed * 0.6 + d * 0.4; if side { pan.width += d * 1.3 } else { pan.height += d * 1.3 } }
-        if e.phase.contains(.ended) || e.phase.contains(.cancelled) { grabbed = false; guard axis > 0 else { return true }
-            let n = Int((-((side ? pan.width : pan.height) + speed * 14) / cell).rounded()), to = at + min(max(n, -4), 4); side ? go(row, to) : go(to, cols[kind(to)]) }
-        return true
+        if open == nil, place == .home, Perch.shared.up { Perch.shared.lower() }; return false
     }
 }

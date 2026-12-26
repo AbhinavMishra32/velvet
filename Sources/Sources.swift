@@ -204,7 +204,8 @@ final class Finder: ObservableObject {
     static func episodes(_ t: Title) async -> [Episode] {
         struct M: Decodable { struct V: Decodable { let videos: [Episode]? }; let meta: V? }
         guard let u = URL(string: "https://v3-cinemeta.strem.io/meta/series/\(t.id).json"), let (d, _) = try? await URLSession.shared.data(from: u) else { return [] }
-        return ((try? JSONDecoder().decode(M.self, from: d))?.meta?.videos ?? []).sorted { (($0.season ?? 0) == 0 ? 999 : $0.season!, $0.index) < (($1.season ?? 0) == 0 ? 999 : $1.season!, $1.index) }
+        let l = ((try? JSONDecoder().decode(M.self, from: d))?.meta?.videos ?? []).sorted { (($0.season ?? 0) == 0 ? 999 : $0.season!, $0.index) < (($1.season ?? 0) == 0 ? 999 : $1.season!, $1.index) }
+        guard l.contains(where: { $0.upcoming && $0.date!.timeIntervalSinceNow < 8 * 86400 }) else { return l }; let x = await Seasons.extras(t); return l.map { $0.filled(x) }   // the catalogue knows the day it is on television. Often it has been out for days by then
     }
 }
 
@@ -225,15 +226,6 @@ struct Drop: ViewModifier, Animatable { var p: Double; let full: CGSize, x: CGFl
         return content.frame(width: full.width, height: full.height).scaleEffect(0.96 + 0.04 * q, anchor: .bottom).blur(radius: 14 * (1 - soft)).opacity(soft)
             .offset(x: full.width / 2 - mid, y: full.height / 2 - (low - h / 2)).frame(width: w, height: h).clipShape(shape).contentShape(shape)
             .glassEffect(.regular.tint(.black.opacity(0.42)), in: shape).opacity(min(1, q * 9)).position(x: mid, y: low - h / 2)
-    }
-}
-
-/// The add-ons, as lines of the settings.
-struct AddOns: View {
-    @ObservedObject var f: Finder
-    var body: some View {
-        ForEach(f.sources) { s in LabeledContent { Button("Remove") { f.remove(s) }.accessibilityLabel("Remove \(s.name)") } label: { Text(s.name); if !s.about.isEmpty { Text(s.about).lineLimit(1) } } }
-        HStack { TextField("Add-on link", text: $f.link, prompt: Text("Paste an add-on link")).labelsHidden().onSubmit(f.add); Button("Add", action: f.add).disabled(f.link.isEmpty) }
     }
 }
 
@@ -265,14 +257,14 @@ struct Versions: View {
                 HStack { Button { withAnimation(Finder.grow) { f.every = false } } label: { HStack(spacing: 5) { Image(systemName: "chevron.left").font(.system(size: 9, weight: .bold)); Text("Back") }.frame(height: 32).contentShape(Rectangle()) }; Spacer(); Button("Open a File…", action: openFile).frame(height: 32) }.modifier(Foot())
             }.frame(width: Self.wide, height: h).offset(x: f.every ? 0 : Self.wide).allowsHitTesting(f.every).accessibilityHidden(!f.every)
         }.frame(width: Self.wide, height: h).clipShape(Self.shape).modifier(Smoke(shape: Self.shape, still: true))
-            .scaleEffect(on ? 1 : 0.001, anchor: UnitPoint(x: 0.44, y: 1.08)).animation(Finder.grow, value: on).allowsHitTesting(on).accessibilityHidden(!on)
+            .scaleEffect(on ? 1 : 0.001, anchor: UnitPoint(x: -0.62, y: 1 - 18 / h)).animation(Finder.grow, value: on).allowsHitTesting(on).accessibilityHidden(!on)
     }
     private struct Foot: ViewModifier { func body(content: Content) -> some View { content.buttonStyle(Press()).font(.system(size: 12)).foregroundStyle(.white.opacity(0.7)).padding(.leading, 40).padding(.trailing, 16).frame(height: 36) } }
     private func tick(_ me: Bool) -> some View { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).scaleEffect(me ? 1 : 0.001).animation(Motion.small, value: me).frame(width: 14) }
     private func weight(_ v: Version) -> some View { VStack(alignment: .trailing, spacing: 3) { Text(v.size).font(.system(size: 12, weight: .medium)); if let p = v.peers { Text(p == 1 ? "1 peer" : "\(p) peers").font(.system(size: 11)).foregroundStyle(.white.opacity(0.6)) } }.monospacedDigit().lineLimit(1).fixedSize() }
     private func answer(_ p: Finder.Pick, _ me: Bool) -> some View {
         line(p.v, me, Self.row, "\(p.id). \(p.why)") {
-            VStack(alignment: .leading, spacing: 5) { Text(p.id).font(.system(size: 14, weight: .semibold)).fixedSize(); Badges(labels: p.v.labels.filter { $0 != "Surround" }, k: 1.05, all: true).frame(height: 15) } }   // the reason is only read out by VoiceOver
+            VStack(alignment: .leading, spacing: 5) { Text(p.id).font(.system(size: 14, weight: .semibold)).fixedSize(); Badges(labels: p.v.labels.filter { $0 != "Surround" }, k: 1.05, all: true).foregroundStyle(Lines.second).frame(height: 15) } }   // the reason is only read out by VoiceOver
     }
     private func copy(_ v: Version, _ me: Bool) -> some View { line(v, me, Self.slim, v.labels.joined(separator: ", "), flat: true) { Badges(labels: v.labels.filter { $0 != "Surround" }, k: 1.05, all: true).frame(width: 138, alignment: .leading) } }   // every column has its own width, whatever stands in it
     private func line<C: View>(_ v: Version, _ me: Bool, _ h: CGFloat, _ say: String, flat: Bool = false, @ViewBuilder _ words: () -> C) -> some View {

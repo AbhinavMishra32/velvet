@@ -26,6 +26,7 @@ import SwiftUI
     @Published var travelling = false     // a jump that takes long enough to be seen
     @Published var blink = false          // a few seconds left or right inside what is in memory
     var relay: Relay?, joined = false     // what runs meanwhile, and whether the film itself has joined it
+    var met = false     // the new place is loaded and only waits to be shown, so the old scene may let go of its last look
     var heavy = false   // the picture is so far out of focus that the players can change places unseen
     var left: Vista?, ahead: Vista?, hop = false, way: Float = 1   // where a jump comes from, where it goes, whether it is only a few seconds away, and in which direction
     var pin: Vista?, veil: Float = 1      // tests hold a picture over the film to compare the two

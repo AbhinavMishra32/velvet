@@ -47,7 +47,7 @@ final class Guide: ObservableObject {
     // MARK: room on the page
     static func high(_ h: CGFloat) -> CGFloat { h < 700 ? 104 : 144 }
     /// How far above the bottom the Play button stands.
-    static func base(_ h: CGFloat) -> CGFloat { high(h) + 130 }
+    static func base(_ h: CGFloat) -> CGFloat { high(h) + 130 + min(48, max(0, (h - 640) / 2)).rounded() }
 }
 private struct GuideKey: EnvironmentKey { static let defaultValue: Guide? = nil }
 extension EnvironmentValues { var guide: Guide? { get { self[GuideKey.self] } set { self[GuideKey.self] = newValue } } }
@@ -57,7 +57,7 @@ extension Episode {
     var date: Date? { released.flatMap { Self.iso.date(from: $0) } }
     var upcoming: Bool { date.map { $0 > Date() } ?? false }
     var story: String { let s = overview ?? description ?? ""; return !s.isEmpty ? s : upcoming ? "Comes out on \(date!.formatted(.dateTime.weekday(.wide).day().month(.wide)))." : "" }
-    func filled(_ x: [String: Seasons.Extra]) -> Episode { guard let k = x["\(season ?? 0):\(index)"] else { return self }; var e = self; e.still = k.still; e.minutes = k.minutes ?? minutes; if (overview ?? description ?? "").isEmpty { e.overview = k.story }; return e }
+    func filled(_ x: [String: Seasons.Extra]) -> Episode { guard let k = x["\(season ?? 0):\(index)"] else { return self }; var e = self; e.still = k.still; e.minutes = k.minutes ?? minutes; if let o = k.out, let d = date, o < d { e.released = Self.iso.string(from: o) }; if (overview ?? description ?? "").isEmpty { e.overview = k.story }; return e }
     /// Where it stands in the series, in words: the season by its own name if it has one, then the episode, unless that is all its title says.
     var place: String { let n = season ?? 0, own = "Episode \(index)"; return n == 0 ? "Special \(index)" : (part ?? "Season \(n)") + (label == own ? "" : " · " + own) }
     func named(_ n: [Int: String]) -> Episode { var e = self; e.part = n[season ?? 0] ?? part; return e }
@@ -65,13 +65,13 @@ extension Episode {
 
 /// The names seasons were given ("Asylum", "Book One: Water"). The catalogue only counts them, so the names come from TVmaze, found by the same number. They are kept, so the next time they are there at once.
 enum Seasons {
-    struct Extra { let still: String?, story: String?; var minutes: Int? = nil }
+    struct Extra { let still: String?, story: String?; var minutes: Int? = nil, out: Date? = nil }
     /// A picture and a line of text for episodes the catalogue has nothing for yet.
     static func extras(_ t: Title) async -> [String: Extra] {
-        struct Show: Decodable { let id: Int }; struct Pic: Decodable { let original: String? }; struct Ep: Decodable { let season: Int, number: Int?, image: Pic?, summary: String?, runtime: Int? }
+        struct Show: Decodable { let id: Int }; struct Pic: Decodable { let original: String? }; struct Ep: Decodable { let season: Int, number: Int?, image: Pic?, summary: String?, runtime: Int?, airstamp: String? }
         func get<T: Decodable>(_ s: String, _ type: T.Type) async -> T? { guard let u = URL(string: "https://api.tvmaze.com/" + s) else { return nil }; guard let (d, r) = try? await URLSession.shared.data(for: URLRequest(url: u, timeoutInterval: 8)), (r as? HTTPURLResponse)?.statusCode == 200 else { return nil }; return try? JSONDecoder().decode(T.self, from: d) }
         guard t.id.hasPrefix("tt"), let s = await get("lookup/shows?imdb=\(t.id)", Show.self), let l = await get("shows/\(s.id)/episodes", [Ep].self) else { return [:] }
-        return Dictionary(l.compactMap { e in e.number.map { ("\(e.season):\($0)", Extra(still: e.image?.original, story: e.summary?.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression), minutes: e.runtime)) } }, uniquingKeysWith: { a, _ in a })
+        return Dictionary(l.compactMap { e in e.number.map { ("\(e.season):\($0)", Extra(still: e.image?.original, story: e.summary?.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression), minutes: e.runtime, out: e.airstamp.flatMap { ISO8601DateFormatter().date(from: $0) })) } }, uniquingKeysWith: { a, _ in a })
     }
     static func names(_ t: Title, _ all: [Episode]) async -> [Int: String] {
         struct Show: Decodable { let id: Int, name: String }; struct Part: Decodable { let number: Int, name: String?, premiereDate: String? }
@@ -90,8 +90,8 @@ struct Ribbon: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ScrollViewReader { r in ScrollView(.horizontal) { HStack(spacing: 22) { ForEach(g.parts) { p in
-                Button { g.turn(to: p.id) } label: { Text(p.name).font(.system(size: 15, weight: .semibold)).monospacedDigit().foregroundStyle(.white.opacity(p.id == g.at ? 1 : 0.5)).frame(height: 26).contentShape(Rectangle()) }.buttonStyle(Press()).id(p.id).accessibilityAddTraits(p.id == g.at ? .isSelected : []) } }.padding(.horizontal, Page.side) }.scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
-                .onChange(of: g.at) { _, i in withAnimation(Motion.travel) { r.scrollTo(i, anchor: .center) } } }.frame(height: 26).shadow(color: .black.opacity(0.5), radius: 6)
+                Button { g.turn(to: p.id) } label: { Text(p.name).font(.system(size: 15, weight: .semibold)).monospacedDigit().foregroundStyle(p.id == g.at ? Paper.ink : Paper.soft).frame(height: 26).contentShape(Rectangle()) }.buttonStyle(Press()).id(p.id).accessibilityAddTraits(p.id == g.at ? .isSelected : []) } }.padding(.horizontal, Page.side) }.scrollIndicators(.never).scrollBounceBehavior(.basedOnSize)
+                .onChange(of: g.at) { _, i in withAnimation(Motion.travel) { r.scrollTo(i, anchor: .center) } } }.frame(height: 26).shadow(color: Paper.hush, radius: 6)
             ZStack(alignment: .topLeading) { if let p = g.part { season(p).id(p.id).transition(.asymmetric(insertion: .offset(x: g.way * (wide + 100)), removal: .offset(x: -g.way * (wide + 100)))) } }.frame(width: wide, height: high + 10, alignment: .topLeading).padding(.leading, Page.side)
         }
     }
@@ -129,21 +129,40 @@ struct Slice: View {
             Text("\(e.index)").font(.system(size: wide < 26 ? 10 : 13, weight: .semibold)).monospacedDigit().fixedSize().opacity(wide < 15 ? 0 : 1).padding(.bottom, 11).offset(y: on || wide >= full ? 40 : 0)
             Image(systemName: "play.fill").font(.system(size: 24)).shadow(color: .black.opacity(0.5), radius: 8).frame(maxHeight: .infinity).offset(y: on && picked ? 0 : -high)
         }.frame(width: max(1, wide), height: high).clipShape(shape)
-            .overlay(alignment: .bottom) { Capsule().fill(.white).frame(width: min(26, max(3, wide * 0.5)), height: 3).scaleEffect(picked ? 1 : 0.001).offset(y: 9) }   // the one Play will start
+            .overlay(alignment: .bottom) { Capsule().fill(Paper.ink).frame(width: min(26, max(3, wide * 0.5)), height: 3).scaleEffect(picked ? 1 : 0.001).offset(y: 9) }   // the one Play will start
             .task(id: "\(e.thumbnail ?? "")\(e.still ?? "")") { await box.load(e.thumbnail, 560, clear: true); if box.image == nil, let s = e.still { await spare.load(s, 560, clear: true) } }
     }
 }
 
-/// What the page tells: the series, or the episode under the pointer. New text pushes the old one out.
+/// How far the story of the open film is told.
+final class Tale: ObservableObject { static let shared = Tale(); @Published var tall: CGFloat = 0; @Published var rest: CGFloat = 0; @Published var whole = false; var more: Bool { tall > rest + 6 }   // rest: how high it is while folded
+    @MainActor func flip(_ on: Bool? = nil) { let n = on ?? !whole; if n != whole { withAnimation(Motion.travel) { whole = n } } } }
+/// What a film or an episode is about, in the sizes of Apple's TV app: three lines, two on a card. Where there is more, the last line fades out into MORE, and the story opens right where it stands; a click on it folds it again. It is laid out whole from the start, so not one word moves to another line.
 struct Plot: View {
-    let title: Title; @ObservedObject var g: Guide; var fixed = true
+    let title: Title; @ObservedObject var g: Guide; var page = false, lines = 3; @ObservedObject private var tale = Tale.shared; @StateObject private var o = Own(); final class Own: ObservableObject { @Published var tall: CGFloat = 0; @Published var whole = false }
+    private static var known: [String: Int] = [:]
+    /// How high it is before it is opened: a short one takes no more room than it needs.
+    static func high(_ s: String, _ most: Int) -> CGFloat { let n: Int; if let k = known[s] { n = k } else { let p = NSMutableParagraphStyle(); p.lineSpacing = 2.5; n = max(1, Int(((s as NSString).boundingRect(with: CGSize(width: Lines.wide, height: 4000), options: [.usesLineFragmentOrigin, .usesFontLeading], attributes: [.font: NSFont.systemFont(ofSize: 13), .paragraphStyle: p]).height / 18).rounded())); known[s] = n }; return CGFloat(min(n, most)) * 18 }
     var body: some View {
-        let e = g.notice == nil ? g.told : nil, head = g.notice?.head ?? e?.label
+        let e = g.notice == nil ? g.told : nil, head = g.notice.map { $0.head + "  " } ?? e.map { e in (e.season ?? 0) == 0 ? "Special \(e.index) · \(e.label):  " : "S\(e.season!), E\(e.index)" + (e.label == "Episode \(e.index)" ? ":  " : " · \(e.label):  ") } ?? ""
+        let text = g.notice?.text ?? e.map { $0.story.isEmpty ? "No description yet." : $0.story } ?? title.description ?? title.story ?? "", whole = page ? tale.whole : o.whole, high = Self.high(head + text, lines), over = o.tall > high + 6, up = over && !whole
         ZStack(alignment: .topLeading) {
-            VStack(alignment: .leading, spacing: 6) {
-                if let head { HStack(alignment: .firstTextBaseline, spacing: 10) { Text(head).font(.system(size: 17, weight: .bold)).lineLimit(1); if let e { Text(e.place).font(.system(size: 13, weight: .medium)).opacity(0.75).lineLimit(1).fixedSize() } } }
-                Text(g.notice?.text ?? e.map { $0.story.isEmpty ? "No description yet." : $0.story } ?? title.description ?? "").font(.system(size: 13)).lineSpacing(3).lineLimit(head == nil ? 3 : 2)
-            }.frame(width: 460, height: fixed ? 62 : nil, alignment: .topLeading).fixedSize(horizontal: false, vertical: !fixed).id(g.notice?.text ?? e?.id ?? "").transition(.asymmetric(insertion: .offset(y: 66), removal: .offset(y: -66)))
-        }.frame(width: 460, height: fixed ? 62 : nil, alignment: .topLeading).clipped()
+            Text("\(Text(head).fontWeight(.semibold))\(text)").font(.system(size: 13)).lineSpacing(2.5).frame(width: Lines.wide, alignment: .topLeading).fixedSize(horizontal: false, vertical: true)
+                .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { o.tall = $0 }.id(head.isEmpty ? "" : head + text).transition(.asymmetric(insertion: .offset(y: 40), removal: .offset(y: -40)))
+        }.frame(width: Lines.wide, height: whole ? max(high, o.tall) : high, alignment: .topLeading)
+            .mask(alignment: .bottomLeading) { VStack(spacing: 0) { Color.black; ZStack { Color.black.opacity(whole || !over ? 1 : 0); HStack(spacing: 0) { Color.black; LinearGradient(colors: [.black, .clear], startPoint: .leading, endPoint: .trailing).frame(width: 24); Color.clear.frame(width: 65) } }.frame(height: 18) } }
+            .contentShape(Rectangle()).onTapGesture { if o.whole { flip() } }
+            .overlay(alignment: .bottomTrailing) { Button { flip() } label: { Text("MORE").font(.system(size: 13)).foregroundStyle(.white.opacity(0.83)).frame(width: 60, height: 20).background(.white.opacity(0.2), in: Capsule()).contentShape(Capsule()) }.buttonStyle(Press()).scaleEffect(up ? 1 : 0.5).opacity(up ? 1 : 0).offset(y: 1).allowsHitTesting(up).animation(up ? Motion.small : Motion.sink, value: up).help("The Whole Story") }
+            .onChange(of: title.id) { _, _ in o.whole = false }.onChange(of: page) { _, _ in withAnimation(Motion.travel) { o.whole = false } }
+            .onChange(of: page ? CGSize(width: high, height: o.tall) : .zero, initial: true) { _, h in if h != .zero { tale.tall = h.height; tale.rest = h.width } }.onChange(of: head) { _, _ in if page { tale.flip(false) } }
+    }
+    private func flip() { withAnimation(Motion.travel) { o.whole.toggle() } }
+}
+/// The story of an open film lies under its page, which takes every click. This is where it can be clicked all the same.
+struct More: View {
+    @ObservedObject private var t = Tale.shared; let on: Bool, lift: CGFloat
+    var body: some View {
+        Button { t.flip() } label: { Color.clear.contentShape(Rectangle()) }.buttonStyle(.plain).frame(width: t.whole ? Lines.wide : 70, height: t.whole ? t.tall : 26).allowsHitTesting(on && t.more).accessibilityLabel(t.whole ? "Less" : "More").accessibilityHidden(!on || !t.more).help(t.whole ? "" : "The Whole Story")
+            .frame(width: Lines.wide, alignment: .trailing).padding(.leading, Page.side).padding(.bottom, lift + 26).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
     }
 }
