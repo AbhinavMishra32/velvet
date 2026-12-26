@@ -47,17 +47,26 @@ enum Parts {
     static let trace = ProcessInfo.processInfo.environment["TEST_PART"] == "onward"
     private(set) var pure = false   // in Dolby's own colours
     init(_ t: Title, _ e: Episode, find f: @escaping () async -> Version?) { title = t; episode = e; q.volume = 0; q.automaticallyWaitsToMinimizeStalling = false; find = Task { await f() } }
+    private var spot: Double?, length = 0.0
+    /// Another version of the same film, at exactly this second.
+    init(_ t: Title, _ e: Episode?, _ v: Version, at s: Double, long d: Double, thing: String) { title = t; episode = e ?? Episode(id: t.id); q.volume = 0; q.automaticallyWaitsToMinimizeStalling = false; find = Task { v }; spot = s; length = d; looked = true
+        last = Last(url: v.url, hash: v.infoHash, trackers: v.trackers, file: v.fileIndex, name: RootView.name(t, e), thing: thing, type: t.type, id: e?.id ?? t.id, at: s, small: RootView.small(t, e), kin: Kin(v)) }
+    /// The film ran on in the meantime: this one goes to the same second again.
+    func move(to t: Double) { spot = t; last?.at = t; guard ready, !taken, let i = item, let o = eye else { return }; ready = false; let t = min(t, max(0, long - 2)); if let s = stream, long > 0 { s.jump(Int64(t / long * Double(s.status.size))) }; engine?.jump(to: t); at = t
+        work = Task { @MainActor [weak self] in guard let self else { return }; let v = try? await self.picture(t, o, i); guard !Task.isCancelled, !self.taken else { return }; if let v { self.view = v }; _ = await i.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero); if self.q.status == .readyToPlay { _ = await self.q.preroll(atRate: 1) }; if !Task.isCancelled { self.ready = true } } }
+    /// Where it begins: a little before the place you left it, or exactly where the other version stands.
+    private func start(_ l: Last) throws -> Double { if let spot { guard abs(long - length) < max(4, length * 0.004) else { throw Failure("") }; return min(spot, max(0, long - 2)) }; return l.at > 5 && l.at < long - 30 ? l.at - 2 : 0 }   // another cut of the film has other seconds
     /// Which file it will be. Only the sources are asked, nothing of the film is fetched.
     @discardableResult func look() async -> Bool { let v = await find.value; if !looked { looked = true; if let v { last = Last(url: v.url, hash: v.infoHash, trackers: v.trackers, file: v.fileIndex, name: RootView.name(title, episode), thing: "episode", type: title.type, id: episode.id, at: Diary.shared.place(episode.id) ?? 0, small: RootView.small(title, episode), kin: Kin(v)) } else { failed = "No version of this episode was found." } }; return last != nil }
     func load() { guard !loading, failed == nil, !taken else { return }; loading = true
         work = Task { @MainActor [weak self] in do { try await self?.prepare() } catch is CancellationError {} catch { if let self, !self.taken, !Task.isCancelled { self.failed = "This episode couldn't be loaded." } }; if let self, Self.trace { print(String(format: "ahead: E%d ", self.episode.index) + (self.ready ? "ready" : self.failed ?? "let go") + String(format: " after %.2f s, from %.2f, %d MB", -self.asked.timeIntervalSinceNow, self.at, (self.engine?.bufferedBytes ?? 0) >> 20)) } } }
     private func prepare() async throws {
         guard await look(), let l = last else { return }; try Task.checkCancellation(); var source = l.url ?? ""
-        if let h = l.hash { let s = Torrent(h, l.trackers, l.file, room: 48); stream = s; let began = Date(); while s.status.state == 0 { try await Task.sleep(for: .milliseconds(100)); if -began.timeIntervalSinceNow > 30 { throw Failure("") } }; if s.status.state == 2 { throw Failure("") }; source = s.url } else if let k = await Kept.open(source) { try Task.checkCancellation(); kept = k; source = k.url }
+        if let h = l.hash { let s = Torrent(h, l.trackers, l.file, room: spot == nil ? 48 : 96); stream = s; let began = Date(); while s.status.state == 0 { try await Task.sleep(for: .milliseconds(100)); if -began.timeIntervalSinceNow > 30 { throw Failure("") } }; if s.status.state == 2 { throw Failure("") }; source = s.url } else if let k = await Kept.open(source) { try Task.checkCancellation(); kept = k; source = k.url }
         let i: AVPlayerItem, size: CGSize, wide: Bool
         if source.hasPrefix("http"), let u = URL(string: source), ["mp4", "m4v", "mov", "m3u8"].contains(u.pathExtension.lowercased()), let (a, raw) = await PlayerModel.readable(u, stream.map { s in { s.label($0) } } ?? kept.map { k in { k.label($0) } }) { link = u; pure = raw; i = AVPlayerItem(asset: a); let t = try? await a.loadTracks(withMediaType: .video).first; size = (try? await t?.load(.naturalSize)) ?? CGSize(width: 1920, height: 1080); wide = ((try? await a.loadTracks(withMediaCharacteristic: .containsHDRVideo)) ?? []).isEmpty == false; long = ((try? await a.load(.duration)) ?? .zero).seconds }
-        else { let m = try await Media.open(source); try Task.checkCancellation(); let e = Engine(m, limit: stream == nil ? 160 << 20 : 48 << 20); media = m; pure = m.dolbyVision == 5; engine = e; long = m.duration; at = l.at > 5 && l.at < long - 30 ? l.at - 2 : 0; i = AVPlayerItem(url: try await e.start(at: at)); size = CGSize(width: m.width, height: m.height); wide = m.range != "SDR" || m.dolbyVision == 5 }
-        try Task.checkCancellation(); if media == nil { at = l.at > 5 && l.at < long - 30 ? l.at - 2 : 0 }
+        else { let m = try await Media.open(source); try Task.checkCancellation(); let e = Engine(m, limit: stream == nil ? 160 << 20 : 48 << 20); media = m; pure = m.dolbyVision == 5; engine = e; long = m.duration; at = try start(l); if at > 0, let s = stream { s.jump(Int64(at / long * Double(s.status.size))) }; i = AVPlayerItem(url: try await e.start(at: at)); size = CGSize(width: m.width, height: m.height); wide = m.range != "SDR" || m.dolbyVision == 5 }
+        try Task.checkCancellation(); if media == nil { at = try start(l) }
         i.allowedAudioSpatializationFormats = Taste.stereo ? [] : .monoStereoAndMultichannel; i.preferredForwardBufferDuration = 8; if engine == nil { Swell.shared.film(i) }; let o = Signal().eye(size, wide, dolby: pure); i.add(o); eye = o; item = i; q.replaceCurrentItem(with: i)
         while i.status == .unknown { try await Task.sleep(for: .milliseconds(12)) }; guard i.status == .readyToPlay else { throw Failure("") }
         var v = try await picture(at, o, i)
@@ -152,7 +161,7 @@ enum Parts {
     /// Keys, before the player gets them.
     func key(_ e: NSEvent) -> Bool { guard let p = player ?? nil, p.visible else { return false }
         if p.crossing != nil { if e.keyCode == 53 { p.callOff(); return true }; return [36, 76, 123, 124, 14].contains(e.keyCode) }
-        if p.tray == .episodes { return reach.key(e.keyCode) }; if e.keyCode == 14, p.series, p.ready { p.show(.episodes); return true }; if [36, 76].contains(e.keyCode), offer != nil, p.tray == .none { accept(); return true }; return false }
+        if p.tray == .episodes { return reach.key(e.keyCode) }; if e.keyCode == 14, p.series, p.ready { p.show(.episodes); return true }; if [36, 76].contains(e.keyCode), offer != nil, p.tray == .none { accept(); return true }; if [36, 76].contains(e.keyCode), p.better.shows, p.tray == .none { p.better.accept(); return true }; return false }
 }
 
 // MARK: how it looks

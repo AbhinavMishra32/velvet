@@ -248,8 +248,24 @@ final class PlayerModel: ObservableObject {
         }
     }
     /// What the small glass at the top shows when the film stops by itself: the seconds it wants before it goes on, and how many of them are here, also those that are only on their way through the engine.
+    @MainActor let better = Better()
     @MainActor let cushion = Cushion(); private var needs = 4.0
+    private var fetchedAt: (Date, Int64)?, journey = -1
+    /// Where the film is, or is on its way to.
+    var place: Double { target ?? clock }
+    /// How fast the film comes in, for the glass under the pointer.
+    @MainActor private func overhear(_ size: Int64) { let now = Date(); if let f = fetchedAt, now.timeIntervalSince(f.0) < 0.45 { return }; var speed = 0.0
+        if let s = stream { speed = Double(s.status.speed); fetchedAt = (now, 0) } else if let k = cellar { let x = k.stats.fetched; if let f = fetchedAt, x >= f.1 { speed = Double(x - f.1) / now.timeIntervalSince(f.0) }; fetchedAt = (now, x) } else { return }
+        let whole = size > 0 ? Double(size) : last?.kin?.bytes ?? 0; cushion.hears(speed, need: duration > 60 ? whole / duration : 0, peers: stream.map { Int($0.status.peers) }) }
     @MainActor private func gauge(_ size: Int64) {
+        overhear(size)
+        // On the way to a place that still has to load: a short journey explains itself, a long one says what it waits for
+        if ready, !leaving, !homing, error == nil, !nipping, !scrubbing, !swapping, !reopening, !show.on, seeking && resume || crossing != nil { if journey != turn { journey = turn; cushion.moot() }
+            let a = crossing, s = a == nil ? stream : a?.stream, t = a?.at ?? target ?? clock, need = max(1, min(4, duration - t - 1)); var have = 0.0
+            if let s, a == nil { let z = s.status.size; if z > 0 { let f = net.byte(t, z); have = need * Double(s.have([f, max(f + 1, net.byte(t + need, z))]).first ?? 0) } }
+            else if let s, let l = a?.long, l > 0 { let z = Double(s.status.size), f = Int64(t / l * z); have = need * Double(s.have([f, max(f + 1, Int64((t + need) / l * z))]).first ?? 0) }
+            else { have = ((partner ?? player).currentItem?.loadedTimeRanges ?? []).map(\.timeRangeValue).first { $0.start.seconds <= t + 0.5 && $0.end.seconds > t }.map { min(need, $0.end.seconds - t) } ?? 0 }
+            return cushion.lacks(need, have, crowd: s != nil, far: true) }
         guard ready, !leaving, !homing, error == nil, !seeking, !nipping, !scrubbing, !swapping, !reopening, !show.on, crossing == nil, resting == nil else { return cushion.moot() }
         switch player.timeControlStatus { case .playing: cushion.runs(clock); case .paused: cushion.moot()
         default: let t = clock, need = max(1, min(needs, duration - t - 1)), got = min(need, reserve(t)); var have = got
@@ -311,7 +327,7 @@ final class PlayerModel: ObservableObject {
         }
     }
     @MainActor func close() {
-        drop(); Swell.shared.end(); load?.cancel(); meter?.cancel(); player.pause(); player.replaceCurrentItem(with: nil); watch = nil; engine?.stop(); engine = nil; stream?.close(); stream = nil; cellar = nil
+        better.clear(); drop(); Swell.shared.end(); load?.cancel(); meter?.cancel(); player.pause(); player.replaceCurrentItem(with: nil); watch = nil; engine?.stop(); engine = nil; stream?.close(); stream = nil; cellar = nil
         unnip(); glimpse?.cancel(); glimpsing = -1; voice?.cancel(); voice = nil; resting?.cancel(); resting = nil; base = nil;  Tape.shared.free(0.15); reopening = false; Tape.shared.drop(wind); wind = nil; gone?.finish(); gone = nil; MainActor.assumeIsolated { Diary.shared.end() }; last = nil; next = nil; soon = nil; small = ""; begin = 0; fader.reset(); turn += 1; net.reset(); MainActor.assumeIsolated { cushion.reset() }; visible = false; onStage = false; ready = false; holding = false; error = nil; time = 0; duration = 0; sound = ""; picture = ""; objects = 0; tray = .none; audios = []; texts = []; found = []; audio = nil; text = nil; looking = false; problem = ""; direct = false; asked = false; swapping = false; groups = [:]; fetch?.cancel(); captions.clear(); captions.shift = 0; progress = ""; detail = ""; loaded = 0; past = nil; left = nil; forget?.cancel(); crop = 0; target = nil; seeking = false; resume = false; player.automaticallyWaitsToMinimizeStalling = true
     }
     @MainActor func explain(_ s: String, title: String) { close(); visible = true; self.title = title; error = s; Task { @MainActor in try? await Task.sleep(for: .milliseconds(30)); withAnimation(Motion.travel) { onStage = true } } }
@@ -714,7 +730,7 @@ struct PlayerView: View {
                     Text("-" + clock(model.duration - model.time)).font(.system(size: 14, weight: .medium)).monospacedDigit().foregroundStyle(.secondary)
                 }.frame(height: 34).modifier(Rise(on: up, order: 1, far: 134)).zIndex(1)
             }.padding(.horizontal, 32).padding(.bottom, 26)
-            Refill(c: model.cushion)
+            Refill(c: model.cushion, b: model.better)
             Offers(o: model.onward, free: model.tray == .none, up: shown) { model.onward.accept() }
             if model.tray != .none { Color.clear.contentShape(Rectangle()).onTapGesture { model.show(.none) } }   // click anywhere else to close
             GeometryReader { g in let rows = model.trayFace == .audio ? model.audios.count : model.texts.count + model.found.count + 2, tall = min(g.size.height - 220, 480, model.trayFace == .audio ? 66 + CGFloat(max(rows, model.roomy ? 0 : 1)) * 61 + (model.roomy ? 48 : 0) + (model.bright ? 58 : 0) : 74 + CGFloat(rows) * 58)

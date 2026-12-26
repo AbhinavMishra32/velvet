@@ -68,8 +68,7 @@ final class Sky {
             let s = Float(now.timeIntervalSince(left)), back = come > (hop ? 0.55 : 0.50) && to?.exact == true && !slow; if to != nil { change(hop ? 0.16 : 1.6) }
             aim = back ? 0 : hop ? 0.55 : walk(true, 1); pace = back ? (hop ? 0.7 : 2.3) : hop ? 0.4 : lead < 0.5 ? 0.42 : 1.55
             if back, gentle { let f = fall ?? goal.x, q = min(1, max(0, (f - 0.40) / 0.35)); fall = max(0, f - dt * (0.9 * q + (1 - q) * max(0.06, f))); aim = fall!; pace = 0.6 } else { fall = nil }   // it walks back too: a spring alone would coast through the sharp part
-            let lost = to?.exact != true && s > (hop ? 0.18 : 1.2); let ends = !hop && !back && !slow && to?.exact == true && !Motion.calm && last < 1   // the film takes over once the light has passed
-            if film && (lost || settled && !ends || s > (hop ? 2 : 10)) || s > 11 { dawn.pull(1.06, hop ? 0.2 : 0.3, 1, dt); if dawn.x >= 1, clear || s > 12 { over = true } }
+            let lost = to?.exact != true && s > (hop ? 0.18 : 1.2);            if film && (lost || settled || s > (hop ? 2 : 10)) || s > 11 { dawn.pull(1.06, hop ? 0.2 : 0.3, 1, dt); if dawn.x >= 1, clear || s > 12 { over = true } }
         }
         // Slow the lens through the subject, leaving the deep blend on its own clock.
         if !hop, fall == nil, aim == 0 || lead >= 0.5 {
@@ -85,10 +84,11 @@ final class Sky {
         if !hop && !on && to?.exact == true && come > 0.5 && !slow {
             if back {   // out of the distance, together with the page
                 let progress = min(1, max(0, 1 - ring.x / 0.74)); b.pass = 0.84 - 0.76 * progress; b.glow = 0.95 * sin(.pi * progress) * (2 * come - 1)
-            } else {   // the light opened the change, and it closes it: when the new picture is almost sharp it passes through it once more, on its own clock, over the running film
-                if last == 0, ring.x < 0.17, come >= 0.98 { count = -1; vary() }; if last > 0 || ring.x < 0.17 && come >= 0.98 { last = min(1, last + dt / 2.3) }
+            } else {   // the light opened the change, and it closes it: it passes through the new picture while that comes into focus. The lens itself carries it, so it is strongest in the soft picture, and only a last glimmer trails off as everything turns sharp. Focus comes back in equal parts, not in equal steps, hence the logarithm: to the eye the light moves evenly
+                let k = come >= 0.85 ? min(1, max(0, log(0.5 / max(0.001, ring.x)) / log(Float(0.5 / 0.035)))) : 0
+                if last == 0, k > 0 { count = -1; vary() }; last = max(last, min(k, last + dt / 1.1))   // never faster than the eye can follow
                 func soft(_ a: Float, _ z: Float) -> Float { let k = min(1, max(0, (last - a) / (z - a))); return k * k * (3 - 2 * k) }
-                b.pass = last > 0 ? 0.05 + 0.90 * last : b.pass; b.glow = last > 0 ? soft(0, 0.2) * (1 - soft(0.76, 1)) : b.glow * min(1, max(0, (ring.x - 0.17) / 0.3)); b.sway = sway
+                b.pass = last > 0 ? 0.05 + 0.90 * last : b.pass; b.glow = last > 0 ? soft(0, 0.2) * (1 - soft(0.45, 1)) : b.glow * min(1, max(0, (ring.x - 0.5) / 0.2)); b.sway = sway
             }
         }
         b.dawn = min(1, dawn.x); return b

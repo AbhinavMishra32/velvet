@@ -157,9 +157,9 @@ final class Finder: ObservableObject {
     var best: Version? { chosen ?? match ?? good.first { fits($0) } ?? good.first }
     var want: String?, fresh = false   // an episode to open the page with; and play from the beginning, once
     /// The copy of another episode that carries on best from this one.
+    @MainActor func every(_ type: String, _ id: String) async -> [Version] { await withTaskGroup(of: [Version].self) { g in for s in sources where s.plays != false && s.handles(type, id) { g.addTask { await s.streams(type, id) } }; var a: [Version] = []; for await v in g { a += v }; return a } }
     @MainActor func closest(_ type: String, _ id: String, to k: Kin?) async -> Version? {
-        let all = await withTaskGroup(of: [Version].self) { g in for s in sources where s.plays != false && s.handles(type, id) { g.addTask { await s.streams(type, id) } }; var a: [Version] = []; for await v in g { a += v }; return a }
-        let ok = all.filter { $0.blocked == nil && $0.peers != 0 && $0.resolution != "Cinema recording" }; if let k { return ok.max { ($0.like(k), $0.score) < ($1.like(k), $1.score) } }; let top = ok.sorted { $0.score > $1.score }; return top.first { fits($0) } ?? top.first
+        let all = await every(type, id), ok = all.filter { $0.blocked == nil && $0.peers != 0 && $0.resolution != "Cinema recording" }; if let k { return ok.max { ($0.like(k), $0.score) < ($1.like(k), $1.score) } }; let top = ok.sorted { $0.score > $1.score }; return top.first { fits($0) } ?? top.first
     }
     @MainActor func choose(_ v: Version) { if v.id != best?.id { chosen = v } }   // nothing but the tick moves, so the page behind has nothing to animate
     /// Arrow keys: up and down through what is listed, right to the full list and left back.
