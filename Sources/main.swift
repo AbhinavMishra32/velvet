@@ -136,6 +136,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
             default: return e }; return nil }
         NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [player, browser, finder] e in MainActor.assumeIsolated { player.onward.scroll(e) || !player.visible && browser.place != .settings && (browser.open != nil ? !finder.quality && (Preview.shared.wide || Ride.shared.scroll(e) { finder.guide.scroll($0) }) : browser.scroll(e)) } ? nil : e }
         if let dir = ProcessInfo.processInfo.environment["SNAPSHOTS"] { Task { @MainActor in await self.snapshots(dir) } }
+        MainActor.assumeIsolated { Awake.shared.mind(player) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { Depth.shared.wake() }   // ready before the first jump
         // Back to the film that was playing when the app closed. If it doesn't start three times in a row, it is let go
         if ProcessInfo.processInfo.environment["SNAPSHOTS"] == nil || Last.test != nil, var l = Last.saved { l.tries += 1; if l.tries > 3 { Last.forget() } else { l.save(); Task { @MainActor [player, finder] in try? await Task.sleep(for: .milliseconds(250)); guard !player.visible else { return }
