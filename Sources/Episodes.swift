@@ -57,7 +57,7 @@ extension Episode {
     var date: Date? { released.flatMap { Self.iso.date(from: $0) } }
     var upcoming: Bool { date.map { $0 > Date() } ?? false }
     var story: String { let s = overview ?? description ?? ""; return !s.isEmpty ? s : upcoming ? "Comes out on \(date!.formatted(.dateTime.weekday(.wide).day().month(.wide)))." : "" }
-    func filled(_ x: [String: Seasons.Extra]) -> Episode { guard let k = x["\(season ?? 0):\(index)"] else { return self }; var e = self; e.still = k.still; if (overview ?? description ?? "").isEmpty { e.overview = k.story }; return e }
+    func filled(_ x: [String: Seasons.Extra]) -> Episode { guard let k = x["\(season ?? 0):\(index)"] else { return self }; var e = self; e.still = k.still; e.minutes = k.minutes ?? minutes; if (overview ?? description ?? "").isEmpty { e.overview = k.story }; return e }
     /// Where it stands in the series, in words: the season by its own name if it has one, then the episode, unless that is all its title says.
     var place: String { let n = season ?? 0, own = "Episode \(index)"; return n == 0 ? "Special \(index)" : (part ?? "Season \(n)") + (label == own ? "" : " · " + own) }
     func named(_ n: [Int: String]) -> Episode { var e = self; e.part = n[season ?? 0] ?? part; return e }
@@ -65,13 +65,13 @@ extension Episode {
 
 /// The names seasons were given ("Asylum", "Book One: Water"). The catalogue only counts them, so the names come from TVmaze, found by the same number. They are kept, so the next time they are there at once.
 enum Seasons {
-    struct Extra { let still: String?, story: String? }
+    struct Extra { let still: String?, story: String?; var minutes: Int? = nil }
     /// A picture and a line of text for episodes the catalogue has nothing for yet.
     static func extras(_ t: Title) async -> [String: Extra] {
-        struct Show: Decodable { let id: Int }; struct Pic: Decodable { let original: String? }; struct Ep: Decodable { let season: Int, number: Int?, image: Pic?, summary: String? }
+        struct Show: Decodable { let id: Int }; struct Pic: Decodable { let original: String? }; struct Ep: Decodable { let season: Int, number: Int?, image: Pic?, summary: String?, runtime: Int? }
         func get<T: Decodable>(_ s: String, _ type: T.Type) async -> T? { guard let u = URL(string: "https://api.tvmaze.com/" + s) else { return nil }; guard let (d, r) = try? await URLSession.shared.data(for: URLRequest(url: u, timeoutInterval: 8)), (r as? HTTPURLResponse)?.statusCode == 200 else { return nil }; return try? JSONDecoder().decode(T.self, from: d) }
         guard t.id.hasPrefix("tt"), let s = await get("lookup/shows?imdb=\(t.id)", Show.self), let l = await get("shows/\(s.id)/episodes", [Ep].self) else { return [:] }
-        return Dictionary(l.compactMap { e in e.number.map { ("\(e.season):\($0)", Extra(still: e.image?.original, story: e.summary?.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression))) } }, uniquingKeysWith: { a, _ in a })
+        return Dictionary(l.compactMap { e in e.number.map { ("\(e.season):\($0)", Extra(still: e.image?.original, story: e.summary?.replacingOccurrences(of: "<[^>]+>", with: "", options: .regularExpression), minutes: e.runtime)) } }, uniquingKeysWith: { a, _ in a })
     }
     static func names(_ t: Title, _ all: [Episode]) async -> [Int: String] {
         struct Show: Decodable { let id: Int, name: String }; struct Part: Decodable { let number: Int, name: String?, premiereDate: String? }

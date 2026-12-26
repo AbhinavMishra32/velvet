@@ -61,6 +61,11 @@ final class Voice {
         guard (try? engine.start()) != nil else { return nil }; skip = Int((unit.auAudioUnit.latency * 48000).rounded(.down))
         waiting = [Float](repeating: 0, count: Self.step); _ = try? engine.renderOffline(AVAudioFrameCount(Self.step), to: out); unit.reset(); waiting = []   // the first time takes longest, so it happens before anybody waits for it
     }
+    /// Ready for a sound that has nothing to do with the last one.
+    func clear() { waiting = []; unit.reset(); skip = Int((unit.auAudioUnit.latency * 48000).rounded(.down)) }
+    /// Everything around the voices: music, room, weather. A trace of the voices stays, and more of them where there is nothing else.
+    func around(_ l: [Float], _ r: [Float]) -> ([Float], [Float]) { clear(); let v = lift(zip(l, r).map { ($0 + $1) / 2 }); guard v.count > 48000 else { return (l, r) }; return Self.blend(v.indices.map { l[$0] - v[$0] }, v.indices.map { r[$0] - v[$0] }, v) }
+    static func blend(_ l: [Float], _ r: [Float], _ v: [Float]) -> ([Float], [Float]) { let n = min(l.count, r.count, v.count); var a: Float = 0, b: Float = 0; for i in stride(from: 0, to: n, by: 3) { a += l[i] * l[i] + r[i] * r[i]; b += 2 * v[i] * v[i] }; let k: Float = a < b * 0.004 ? 0.5 : 0.1; return ((0..<n).map { l[$0] + v[$0] * k }, (0..<n).map { r[$0] + v[$0] * k }) }
     func lift(_ x: [Float]) -> [Float] {
         waiting += x; var v: [Float] = []; v.reserveCapacity(waiting.count)
         while waiting.count >= Self.step { guard (try? engine.renderOffline(AVAudioFrameCount(Self.step), to: out)) == .success else { break }; let n = Int(out.frameLength), k = min(skip, n); skip -= k; v.append(contentsOf: UnsafeBufferPointer(start: out.floatChannelData![0] + k, count: n - k)) }
@@ -68,13 +73,15 @@ final class Voice {
     }
 }
 
-/// The film's own sound between two places. Voices are never bent: whoever is speaking in the old scene goes on in their own voice, in step with their lips, and only gets quieter. Everything around them sinks away like a tape under a hand, octave after octave, until nothing is left to hear, so nobody has to listen to a slow film while it loads. In the new scene it is the same the other way round: voices are clear from the start, and the world around them comes into focus like the picture does, muffled at first, as if behind a door that opens. If it is ready early, the two melt into each other. The picture keeps its speed.
+/// The film's own sound between two places. Voices are never bent: whoever is speaking in the old scene goes on in their own voice, in step with their lips, and soon leaves the room to the music and the sounds around them. Everything around them keeps its pitch too and drifts away behind a closing door, softer and more muffled, until nothing is left to hear. In the new scene it is the same the other way round: voices are clear from the start, and the world around them comes into focus like the picture does, muffled at first, as if behind a door that opens. If it is ready early, the two melt into each other. The picture keeps its speed.
 /// It runs exactly in step with the picture and is exactly as loud as the film, so once it is clear the film's normal sound takes over without a seam.
 final class Tape {
-    static let shared = Tape(); static let floor = 0.09, down = 1.5, up = 1.1, over = 0.25, mix = 0.9, said = 1.65, lead = 0.35; static let test = ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil
+    static let shared = Tape(); static let floor = 0.012, down = 1.5, up = 1.1, over = 0.25, mix = 0.9, said = 0.75, lead = 0.35; static let test = ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil
     private let q = DispatchQueue(label: "tape", qos: .userInteractive), lock = NSLock(); private var engine: AVAudioEngine?, stopping: DispatchWorkItem?, decks: [Deck] = [], spare: Voice?; private var latency = 0.0
     final class Deck { fileprivate var l: [Float] = [], r: [Float] = [], v: [Float] = [], voice: Voice?, start = 0.0, end = 0.0, plain = false, began = -1.0, pos = 0.0, said = 0.0, set = false, over = false, freed = -1.0, fade = 0.9, a = 0.0, b = 0.0, c = 0.0, d = 0.0; fileprivate let rising: Bool, film: () -> Double, lock: NSLock; private var heldL: [Float] = [], heldR: [Float] = [], first = true, centre = false
         fileprivate init(_ up: Bool, _ lock: NSLock, _ film: @escaping () -> Double) { rising = up; self.lock = lock; self.film = film; l.reserveCapacity(48000 * 6); r.reserveCapacity(48000 * 6); v.reserveCapacity(48000 * 6) }
+        /// Everything collected so far, without the voices.
+        func all() -> ([Float], [Float])? { guard let (a, b, c) = lock.withLock({ min(l.count, r.count, v.count) > 105600 ? (l, r, v) : nil }) else { return nil }; return Voice.blend(a, b, c) }
         /// How much sound is here from a moment on.
         func reserve(_ t: Double) -> Double { lock.withLock { l.isEmpty || t < start - 0.05 ? 0 : start + Double(l.count) / 48000 - t } }
         var running: Bool { lock.withLock { began >= 0 && !over } }
@@ -134,20 +141,20 @@ final class Tape {
             var g1 = 0.0, a1 = 0.0, a2 = 0.0, a3 = 0.0, clear = 0.0
             guard k.set else { continue }
             k.l.withUnsafeBufferPointer { bl in k.r.withUnsafeBufferPointer { br in k.v.withUnsafeBufferPointer { bv in
-            for i in 0..<n { let t = host - k.began + Double(i) * one; var speed = 1.0, g: Double, h: Double   // g is how much is heard of everything else, h how much of the voices
+            for i in 0..<n { let t = host - k.began + Double(i) * one; var g: Double, h: Double   // g is how much is heard of everything else, h how much of the voices
                 if k.plain { g = min(1, max(0, t / 0.03)); h = g; clear = 1; a1 = 1 }   // the film's sound just as it is
-                else if k.rising { let x = min(1, max(0, t / Self.up)), e = x * x * (3 - 2 * x); g = sin(.pi / 2 * min(1, max(0, t / Self.mix))); h = sin(.pi / 2 * min(1, max(0, (t - 0.1) / (Self.mix - 0.1)))); if t > Self.up { g = max(0, 1 - (t - Self.up) / Self.over); h = g }
+                else if k.rising { let x = min(1, max(0, t / Self.up)), e = x * x * (3 - 2 * x); g = sin(.pi / 2 * min(1, max(0, t / Self.mix))); h = sin(.pi / 2 * min(1, max(0, (t - 0.3) / Self.mix))); if t > Self.up { g = max(0, 1 - (t - Self.up) / Self.over); h = g }
                     if i % 16 == 0 { g1 = tan(.pi * min(20000, 320 * pow(62, e)) / 48000); a1 = 1 / (1 + g1 * (g1 + 1.41421356)); a2 = g1 * a1; a3 = g1 * a2; clear = max(0, min(1, (e - 0.8) / 0.2)) } }
-                else { let x = min(1, t / Self.down), left = max(0, Double(count) / 48000 - (k.pos - k.start)); speed = pow(Self.floor, x * x * (3 - 2 * x))   // evenly in octaves, the way we hear it
+                else { let x = min(1, t / Self.down), left = max(0, Double(count) / 48000 - (k.pos - k.start)), e = x * x * (3 - 2 * x); if i % 16 == 0 { g1 = tan(.pi * 20000 * pow(Self.floor, e) / 48000); a1 = 1 / (1 + g1 * (g1 + 1.41421356)); a2 = g1 * a1; a3 = g1 * a2; clear = max(0, 1 - e / 0.12) }   // it goes out of focus like the picture, evenly in octaves
                     g = pow(max(0, 1 - x * x), 1.3) * min(1, t / 0.05) * min(1, left / 0.2)
                     let y = min(1, t / Self.said), rest = min(1, max(0, Double(count) / 48000 - 0.02 - (k.said - k.start)) / 0.4); h = (1 - y * y * (3 - 2 * y)) * min(1, t / 0.05) * rest * rest * (3 - 2 * rest) }
                 if k.freed >= 0 { let f = (host + Double(i) * one - k.freed) / k.fade; if f >= 1 { k.over = true; break }; if f > 0, k.plain { g *= 1 - f; h = g } else if f > 0 { g *= cos(.pi / 2 * f); h *= cos(.pi / 2 * min(1, f * 1.5)) } }   // two people never talk at once for long
                 if g <= 0, h <= 0, t > 0.1 { k.over = true; break }
-                let p = (k.pos - k.start) * 48000, j = Int(p.rounded(.down)), p2 = (k.said - k.start) * 48000, j2 = Int(p2.rounded(.down)); k.pos += speed * one; k.said += one; if j + 2 >= count, j2 + 2 >= count { if k.plain { if k.pos > k.start + Double(count) / 48000 + 1 { k.over = true; break }; continue }; k.over = true; break }
+                let p = (k.pos - k.start) * 48000, j = Int(p.rounded(.down)), p2 = (k.said - k.start) * 48000, j2 = Int(p2.rounded(.down)); k.pos += one; k.said += one; if j + 2 >= count, j2 + 2 >= count { if k.plain { if k.pos > k.start + Double(count) / 48000 + 1 { k.over = true; break }; continue }; k.over = true; break }
                 func cubic(_ a: UnsafeBufferPointer<Float>, _ j: Int, _ f: Float) -> Float { let y0 = a[j - 1], y1 = a[j], y2 = a[j + 1], y3 = a[j + 2]; return y1 + 0.5 * f * (y2 - y0 + f * (2 * y0 - 5 * y1 + 4 * y2 - y3 + f * (3 * (y1 - y2) + y3 - y0))) }
                 if j2 >= 1, j2 + 2 < count, h > 0 { let y = cubic(bv, j2, Float(p2 - Double(j2))) * Float(h * min(1, Double(count - 2 - j2) / 2400)); l[i] += y; r[i] += y }
                 guard j >= 1, j + 2 < count else { continue }; g *= min(1, Double(count - 2 - j) / 2400); let f = Float(p - Double(j)), v = Float(g)
-                if k.rising {   // a gentle low pass that opens
+                if !k.plain {   // a gentle low pass that opens, or closes over the old scene
                     func open(_ y: Double, _ p: inout Double, _ q: inout Double) -> Float { let z = y - q, m = a1 * p + a2 * z, o = q + a2 * p + a3 * z; p = 2 * m - p; q = 2 * o - q; return Float(o + (y - o) * clear) }
                     l[i] += open(Double(cubic(bl, j, f)), &k.a, &k.b) * v; r[i] += open(Double(cubic(br, j, f)), &k.c, &k.d) * v
                 } else { l[i] += cubic(bl, j, f) * v; r[i] += cubic(br, j, f) * v } }

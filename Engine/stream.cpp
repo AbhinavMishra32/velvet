@@ -290,6 +290,7 @@ extern "C" void* stream_open(char const* hash, char const* trackers, int file, i
 	s->accepting = std::thread([s] { s->listen(); }); if (s->state == 0) s->loop = std::thread([s] { s->run(); });
 	return s;
 }
+extern "C" void stream_room(void* p, int64_t capacity) { auto* s = static_cast<Stream*>(p); std::lock_guard l(s->m); s->cap = capacity; }
 extern "C" int stream_port(void* p) { return static_cast<Stream*>(p)->port; }
 extern "C" StreamStatus stream_status(void* p) {
 	auto* s = static_cast<Stream*>(p); std::lock_guard l(s->m); StreamStatus r = s->last; r.state = s->state; r.size = s->size; { std::lock_guard k(s->store->m); r.held = s->store->held; r.peak = s->store->peak; }

@@ -12,6 +12,7 @@ struct Media {
     var audioIndex = 0, audioCodec = "", channels = 0, isAtmos = false
     var audios: [Track] = [], texts: [Track] = []
     var marks: [(Double, Int)] = []   // every seek point: time, position in the file
+    struct Chapter { let from: Double, to: Double, name: String }; var chapters: [Chapter] = []   // as the file names them
     var cuts: [Double] = []   // segment start times; every one is a real keyframe
 
     static func open(_ source: String) async throws -> Media {
@@ -45,6 +46,7 @@ struct Media {
         func worth(_ s: [String: Any]) -> Int { (atmos(s) ? 1000 : 0) + (s["channels"] as? Int ?? 2) * 10 + (["alac": 3, "eac3": 2, "aac": 1][s["codec_name"] as? String ?? ""] ?? 0) }
         let a = real.filter { lang($0) == lang(base) }.reduce(base) { worth($1) > worth($0) ? $1 : $0 }
         m.audioIndex = a["index"] as? Int ?? 1; m.audioCodec = a["codec_name"] as? String ?? ""; m.channels = a["channels"] as? Int ?? 2; m.isAtmos = atmos(a)
+        m.chapters = (j["chapters"] as? [[String: Any]] ?? []).compactMap { c in guard let a = Double(c["start_time"] as? String ?? ""), let b = Double(c["end_time"] as? String ?? ""), let n = (c["tags"] as? [String: Any])?["title"] as? String else { return nil }; return Chapter(from: a, to: b, name: n) }
         m.marks = try await cues.filter { $0.0 < m.duration }; let keys = m.marks.map(\.0)
         guard let first = keys.first, m.duration > 0 else { throw Failure("This file has no seek index.") }
         m.cuts = [first]; for k in keys where k - m.cuts.last! >= 4 { m.cuts.append(k) }
@@ -56,7 +58,7 @@ struct Media {
     private static func probe(_ s: String) async throws -> [String: Any] {
         try await Task.detached {
             let p = Process(), o = Pipe(); p.executableURL = Tools.ffprobe
-            p.arguments = ["-v", "error", "-show_streams", "-show_format", "-of", "json", s]; p.standardOutput = o; p.standardError = FileHandle.nullDevice
+            p.arguments = ["-v", "error", "-show_streams", "-show_format", "-show_chapters", "-of", "json", s]; p.standardOutput = o; p.standardError = FileHandle.nullDevice
             try p.run(); let d = o.fileHandleForReading.readDataToEndOfFile(); p.waitUntilExit()
             return try JSONSerialization.jsonObject(with: d) as? [String: Any] ?? [:]
         }.value

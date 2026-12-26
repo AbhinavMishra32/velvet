@@ -28,14 +28,15 @@ import SwiftUI
     var pin: Vista?, veil: Float = 1      // tests hold a picture over the film to compare the two
     /// The film's own frames, for as long as the light lies over it. The light begins and ends on the moving film itself, so there is no moment where one is swapped for the other.
     private(set) var live: AVPlayerItemVideoOutput?; private weak var source: AVPlayerItem?; var running = false, lit = false, near = false, slow = false, clock: (() -> Double)?   // running: the old place still plays. lit: the light is on screen
-    @discardableResult func tap(_ i: AVPlayerItem, wide: Bool) -> AVPlayerItemVideoOutput { if let live, source === i { return live }; untap(); let o = eye(i.presentationSize, wide); DispatchQueue.global(qos: .userInitiated).async { i.add(o) }; live = o; source = i; return o }
+    @discardableResult func tap(_ i: AVPlayerItem, wide: Bool, dolby: Bool = false) -> AVPlayerItemVideoOutput { if let live, source === i { return live }; untap(); let o = eye(i.presentationSize, wide, dolby: dolby); DispatchQueue.global(qos: .userInitiated).async { i.add(o) }; live = o; source = i; return o }
     /// What draws the film itself. It must have a picture of the film that runs now before the light lets go of the screen, otherwise there would be nothing but black.
     weak var film: AVPlayerLayer?; var stage: ((AVPlayer?) -> Void)?   // stage: the player that comes next gets its place under the picture
     var shows: Bool { guard let film else { return true }; return film.isReadyForDisplay && (source == nil || film.player?.currentItem === source) }
     /// From now on the light looks through another player. The old one is left alone here: it is taken apart as a whole in a moment, and doing both at once could block the app.
     func adopt(_ i: AVPlayerItem, _ o: AVPlayerItemVideoOutput) { live = o; source = i; running = false }
-    func eye(_ z: CGSize, _ wide: Bool) -> AVPlayerItemVideoOutput { let w = min(CGFloat(Lamp.wide), z.width)
-        var a: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: wide ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any], kCVPixelBufferMetalCompatibilityKey as String: true]; if z.width > CGFloat(Lamp.wide) { a[kCVPixelBufferWidthKey as String] = Int(w); a[kCVPixelBufferHeightKey as String] = Int(w * z.height / z.width / 2) * 2 }
+    /// `dolby`: the film is in Dolby's own colours, see `Dolby`.
+    func eye(_ z: CGSize, _ wide: Bool, dolby: Bool = false) -> AVPlayerItemVideoOutput { let w = min(CGFloat(Lamp.wide), z.width)
+        var a: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: dolby ? kCVPixelFormatType_420YpCbCr10BiPlanarFullRange : wide ? kCVPixelFormatType_420YpCbCr10BiPlanarVideoRange : kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange, kCVPixelBufferIOSurfacePropertiesKey as String: [:] as [String: Any], kCVPixelBufferMetalCompatibilityKey as String: true]; if z.width > CGFloat(Lamp.wide) { a[kCVPixelBufferWidthKey as String] = Int(w); a[kCVPixelBufferHeightKey as String] = Int(w * z.height / z.width / 2) * 2 }
         return AVPlayerItemVideoOutput(pixelBufferAttributes: a) }
     /// The light is done with the film's frames. While the pointer is in the player they stay at hand, so a click shows its effect at once.
     func ease() { if near || Date() < fond { running = false } else { untap() } }
@@ -46,6 +47,7 @@ import SwiftUI
     func untap() { if let live, let source { DispatchQueue.global(qos: .userInitiated).async { source.remove(live) } }; live = nil; source = nil; running = false }
     var stalled: (() -> Void)?            // the film ran out while playing
     @Published var seen: [Double] = []    // moments with a saved picture
+    var was: (Double, Double)?, will: (Double, Double)?   // shape and black bars of the film it comes from, and of the one it goes to, until that has taken over
     var reel: Reel?, aspect = 16.0 / 9
     var marks: [(Double, Int)] = [], duration = 0.0; weak var stream: Torrent?; private var late = 0
     static let span = 120.0; nonisolated static let count = 40

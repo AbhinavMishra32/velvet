@@ -44,6 +44,8 @@ final class Reel {
     var size: (Int, Int) { lock.withLock { (kept.count, kept.values.reduce(0) { $0 + $1.count }) } }
     private func slot(_ t: Double) -> Int { min(max(0, Int((t / step).rounded())), slots - 1) }
     private func take(_ n: Int) -> Bool { guard let d = autoreleasepool(invoking: { make(self, n) }) else { return false }; lock.withLock { if !over { kept[n] = d } }; inspect(d); return true }
+    /// What the bars are taken to be until it has seen for itself. Then it says so, also when there are none.
+    func presume(_ v: Double) { q.async { self.told = v } }
     /// Looks at a few moments across the film, so bars are found early.
     func survey() { q.async { [weak self] in guard let self else { return }; for i in 1...9 where !self.lock.withLock({ self.over }) { let n = self.slots * i / 10; if self.lock.withLock({ self.kept[n] == nil && !self.bad.contains(n) }) { _ = self.take(n) } } } }
     /// Bars are only believed when several bright pictures agree. The narrowest ever seen wins, so scenes that use the full height are never cut.

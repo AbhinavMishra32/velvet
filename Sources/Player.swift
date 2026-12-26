@@ -28,8 +28,8 @@ final class PlayerModel: ObservableObject {
     }
     @Published var objects = 0       // Atmos elements, read from the sound track itself
     // MARK: sound and subtitles
-    enum Tray { case none, audio, text, net }
-    @Published var tray = Tray.none; private(set) var trayFace = Tray.text
+    enum Tray { case none, audio, text, net, episodes }
+    @Published var tray = Tray.none { didSet { if (tray == .episodes) != (oldValue == .episodes) { let on = tray == .episodes; MainActor.assumeIsolated { onward.reach.turn(on) } } } }; private(set) var trayFace = Tray.text
     @Published var audios: [Track] = []
     @Published var texts: [Track] = []
     @Published var found: [Track] = []       // subtitles add-ons have for this film
@@ -43,7 +43,7 @@ final class PlayerModel: ObservableObject {
     var library: (() async -> [Track])?
     private var asked = false, swapping = false, fetch: Task<Void, Never>?, ticker: Any?, groups: [AVMediaCharacteristic: AVMediaSelectionGroup] = [:]
     @MainActor func show(_ t: Tray) {
-        if t != .none { trayFace = t }; withAnimation(t == .none || tray == t ? Motion.tuck : Motion.panel) { tray = tray == t ? .none : t }; wake()
+        if t != .none, t != .episodes { trayFace = t }; withAnimation(t == .none || tray == t ? Motion.tuck : Motion.panel) { tray = tray == t ? .none : t }; wake()
         if tray == .text, !asked, let library { asked = true; looking = true; Task { @MainActor in let f = await library(); withAnimation(Motion.travel) { found = f; looking = false } } }
     }
     /// Switches the sound. The current one keeps playing until the new one is ready at the same moment.
@@ -95,8 +95,9 @@ final class PlayerModel: ObservableObject {
             if k == .audible { audios = l; audio = on.map { l[$0].id } } else { texts = l; text = on.map { l[$0].id } } }
     }
     let net = MainActor.assumeIsolated { Signal() }
+    let onward = MainActor.assumeIsolated { Onward() }; @Published var series = false; fileprivate(set) var crossing: Ahead?   // the other episodes, whether there are any, and the one the picture is turning into just now
     /// What is playing, noted every two seconds.
-    var last: Last? { didSet { if oldValue?.name != last?.name { noted = Date() }; if let last, small != last.small ?? "" { small = last.small ?? "" } } }; private var noted = Date.distantPast, begin = 0.0; private static let quiet = ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil && Last.test == nil
+    var last: Last? { didSet { if last == nil, oldValue != nil { MainActor.assumeIsolated { onward.clear() } }; if oldValue?.name != last?.name { noted = Date() }; if let last, small != last.small ?? "" { small = last.small ?? "" } } }; private var noted = Date.distantPast, begin = 0.0; private static let quiet = ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil && Last.test == nil
     private func note() { guard !Self.quiet, ready, !leaving, last != nil, -noted.timeIntervalSinceNow > 2 else { return }; noted = Date(); last?.at = time; last?.tries = 0; let l = last, i = MainActor.assumeIsolated { net.reel?.picture(at: time) }, new = i !== kept; kept = i; MainActor.assumeIsolated { if let l { Diary.shared.mark(l, long: duration, picture: i) } }; DispatchQueue.global(qos: .utility).async { l?.save(); if new { Last.keep(i) } } }
     private weak var kept: CGImage?
     // MARK: the next episode. It is looked up while this one runs out, and comes on by itself when it is over.
@@ -120,7 +121,7 @@ final class PlayerModel: ObservableObject {
     }
     /// Everything that listens to the player. It moves along when another one takes over.
     private func attach() {
-        observer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] t in guard let self, !self.seeking, !self.scrubbing, !self.swapping, t.isNumeric else { return }; self.time = t.seconds; self.note(); if let f = self.soon, self.ready, self.duration > 0, self.duration - t.seconds < max(60, min(300, self.duration * 0.12)) { self.soon = nil; f() }; if self.far, let i = self.player.currentItem { MainActor.assumeIsolated { self.net.buffered(i.loadedTimeRanges.map(\.timeRangeValue)) } } }
+        observer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] t in guard let self, !self.seeking, !self.scrubbing, !self.swapping, t.isNumeric else { return }; self.time = t.seconds; self.note(); MainActor.assumeIsolated { self.onward.tick(t.seconds, self.duration) }; if self.far, let i = self.player.currentItem { MainActor.assumeIsolated { self.net.buffered(i.loadedTimeRanges.map(\.timeRangeValue)) } } }
         ticker = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] t in guard let self, t.isNumeric else { return }; if self.text != nil { self.captions.show(at: t.seconds) }; if !self.seeking, !self.swapping { self.engine?.lines(at: t.seconds) } }
         rate = player.observe(\.timeControlStatus) { [weak self] p, _ in let on = p.timeControlStatus != .paused; DispatchQueue.main.async { guard let self, on ? self.resting == nil : !self.resume else { return }; self.playing = on } }   // on its way to another place the film is still playing, as far as you are concerned
     }
@@ -153,7 +154,7 @@ final class PlayerModel: ObservableObject {
             let c = i; old = await Task.detached(priority: .userInitiated) { Lamp.shared.make(CIImage(cgImage: c), exact: false) }.value }
         let own = Preview.shared.moving ? [] : await taste(clock, clock + 4)
         guard let old, here(), !seeking else { net.old = nil; return false }
-        if !player.isMuted || Tape.test { Swell.shared.begin(home: false, film: own) }
+        if !player.isMuted || Tape.test { Swell.shared.begin(home: false, film: own) }; Preview.shared.melt()
         net.start = true; net.turned = 0; net.hop = false; net.ahead = nil; net.left = old; net.recall = true; let l = Date(); while !net.lit, here(), -l.timeIntervalSinceNow < 0.6 { try? await Task.sleep(for: .milliseconds(4)) }
         guard here(), net.lit else { net.recall = false; net.start = false; net.old = nil; Swell.shared.end(); return false }
         if Self.trace { print(String(format: "START lens after %.2f s, trailer runs %@", -from.timeIntervalSinceNow, net.old == nil ? "no" : "yes")) }; return true
@@ -194,7 +195,7 @@ final class PlayerModel: ObservableObject {
         f = min(0.94, f); if f > net.fill { net.fill = f }
     }
     /// Apple's player accepts some films it can't draw, and then plays their sound over a black picture. Those go through the engine, which labels them the way it wants.
-    private static func readable(_ u: URL) async -> AVURLAsset? {
+    static func readable(_ u: URL) async -> AVURLAsset? {
         let a = AVURLAsset(url: u); guard u.pathExtension.lowercased() != "m3u8", let v = try? await a.loadTracks(withMediaType: .video) else { return a }
         for t in v { if (try? await t.load(.isDecodable)) == false { return nil } }; return a
     }
@@ -202,23 +203,34 @@ final class PlayerModel: ObservableObject {
         try Task.checkCancellation(); far = source.hasPrefix("http") && stream == nil
         Tape.shared.warm()   // the Mac's sound output is awake before the player needs it, otherwise the player holds up the whole app while it wakes
         if source.hasPrefix("http"), let u = URL(string: source), ["mp4", "m4v", "mov", "m3u8"].contains(u.pathExtension.lowercased()), let asset = await Self.readable(u) {   // Apple's player reads these directly
-            try Task.checkCancellation(); let item = AVPlayerItem(asset: asset); item.allowedAudioSpatializationFormats = Taste.stereo ? [] : .monoStereoAndMultichannel; direct = true; Task { @MainActor in await offer(item) }
+            try Task.checkCancellation(); let item = AVPlayerItem(asset: asset); item.allowedAudioSpatializationFormats = Taste.stereo ? [] : .monoStereoAndMultichannel; direct = true; Swell.shared.film(item); Task { @MainActor in await offer(item) }
             watch = item.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { if i.status == .readyToPlay { self?.ready = true; self?.duration = i.duration.isNumeric ? i.duration.seconds : 0; self?.measure(i, u) }; if i.status == .failed { self?.fail(i.error?.localizedDescription ?? "Playback failed.") } } }
-            player.replaceCurrentItem(with: item); if begin > 5 { time = begin; await item.seek(to: CMTime(seconds: begin - 2, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }; if autoplay { enter(); player.play() }; return
+            player.replaceCurrentItem(with: item); if begin > 5 { time = begin; await item.seek(to: CMTime(seconds: begin - 2, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }; if autoplay { enter(); player.play() }; pump(); return
         }
         let m = try await Media.open(source); let e = Engine(m, limit: stream == nil ? 160 << 20 : 48 << 20); try Task.checkCancellation(); engine = e; listen(e); offer(m)
         let at = begin > 5 && begin < m.duration - 30 ? begin - 2 : 0; if at > 0 { time = at; if let s = stream { net.marks = m.marks; net.duration = m.duration; s.jump(net.byte(at, s.status.size)) } }
         let url = try await e.start(at: at); try Task.checkCancellation()
         if stream == nil { loaded = max(loaded, 0.7) }; duration = m.duration; net.marks = m.marks; net.duration = m.duration; reel(m, e, source); fit(CGSize(width: m.width, height: m.height))
+        label(m, e)
+        Tape.shared.warm(); let item = AVPlayerItem(url: url); item.allowedAudioSpatializationFormats = Taste.stereo ? [] : .monoStereoAndMultichannel; item.preferredForwardBufferDuration = 4   // `pump` asks for more as soon as it runs
+        watch = item.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { if i.status == .readyToPlay { self?.ready = true }; if i.status == .failed { self?.fail(i.error?.localizedDescription ?? "Playback failed.") } } }
+        player.replaceCurrentItem(with: item); if autoplay { enter(); player.play() }; pump()
+    }
+    private var pumping: Task<Void, Never>?
+    /// On a line that is a little too slow, Apple's player would wait until it believes it can get through the whole film, which may be never. A few seconds are enough to begin. When it has run dry on the way, it waits for a bigger cushion each time, so it doesn't stop and go.
+    @MainActor private func pump() { pumping?.cancel(); let name = title; pumping = Task { @MainActor [weak self] in var ran = false, dry = 0, first = true, shove = Date(); while true { try? await Task.sleep(for: .milliseconds(200)); guard let self, !Task.isCancelled, self.visible, !self.leaving, self.title == name else { return }; guard let i = self.player.currentItem, !self.seeking, !self.nipping else { continue }
+        switch self.player.timeControlStatus { case .playing: ran = true; if first, self.player.currentTime().seconds > 0.2 { first = false; if let e = self.engine { i.preferredForwardBufferDuration = self.ahead(e) } }; case .waitingToPlayAtSpecifiedRate: if ran { ran = false; dry += 1 }; let t = self.player.currentTime().seconds, left = max(0.5, self.duration - t - 1), ahead = i.loadedTimeRanges.map(\.timeRangeValue).first { $0.start.seconds <= t + 0.3 && $0.end.seconds > t }.map { $0.end.seconds - t } ?? 0
+            if Self.trace, first, -shove.timeIntervalSinceNow > 3 { print(String(format: "PUMP waits: status %d, %.1f s here, why %@", i.status.rawValue, ahead, self.player.reasonForWaitingToPlay?.rawValue ?? "-")) }; if i.status == .unknown, first, self.engine.map({ $0.has(self.begin > 5 ? self.begin - 2 : 0) }) ?? (-shove.timeIntervalSinceNow > 4) { shove = Date(); self.player.playImmediately(atRate: 1) }
+            if i.status == .readyToPlay, ahead >= min(left, dry == 0 ? 4 : min(20, 5 + 4 * Double(dry))) { if Self.trace { print(String(format: "PUMP starts with %.1f s here, dry %d times", ahead, dry)) }; self.player.playImmediately(atRate: 1) }
+        default: break } } } }
+    /// What it is made of, in words.
+    private func label(_ m: Media, _ e: Engine) {
         objects = e.atmosObjects
         sound = e.atmosObjects > 0 ? "Dolby Atmos" : m.channels > 2 ? "\(m.channels == 8 ? "7.1" : "5.1") Surround" : "Stereo"
         picture = [m.width > 2600 ? "4K" : m.width > 1500 ? "HD" : "", m.dolbyVision == 5 ? "Dolby Vision" : m.range == "PQ" ? "HDR10" : m.range == "HLG" ? "HLG" : ""].filter { !$0.isEmpty }.joined(separator: "|")
-        Tape.shared.warm(); let item = AVPlayerItem(url: url); item.allowedAudioSpatializationFormats = Taste.stereo ? [] : .monoStereoAndMultichannel; item.preferredForwardBufferDuration = ahead(e)
-        watch = item.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { if i.status == .readyToPlay { self?.ready = true }; if i.status == .failed { self?.fail(i.error?.localizedDescription ?? "Playback failed.") } } }
-        player.replaceCurrentItem(with: item); if autoplay { enter(); player.play() }
     }
-    private func measure(_ i: AVPlayerItem, _ u: URL) { MainActor.assumeIsolated { let z = i.presentationSize; guard z.width > 0, z.height > 0, !leaving else { return }; net.aspect = z.width / z.height; net.duration = duration; let length = duration
-            if let s = stream { let size = Double(s.status.size); keep(Reel.apple(URL(string: s.url.replacingOccurrences(of: "/video.", with: "/peek/video."))!, duration: length) { [spare] t in spare.on || s.have1(Int64(size * t / length)) }) } else { keep(Reel.apple(u, duration: length)) }; fit(z); describe(i, z) } }
+    private func measure(_ i: AVPlayerItem, _ u: URL, fits: Bool = true) { MainActor.assumeIsolated { let z = i.presentationSize; guard z.width > 0, z.height > 0, !leaving else { return }; net.aspect = z.width / z.height; net.duration = duration; let length = duration
+            if let s = stream { let size = Double(s.status.size); keep(Reel.apple(URL(string: s.url.replacingOccurrences(of: "/video.", with: "/peek/video."))!, duration: length) { [spare] t in spare.on || s.have1(Int64(size * t / length)) }) } else { keep(Reel.apple(u, duration: length)) }; if fits { fit(z) }; describe(i, z) } }
     /// The window takes the film's shape once the words are gone, so nothing on screen is stretched.
     @MainActor private func fit(_ z: CGSize) { let item = title, wait = show.on && !progress.isEmpty && !show.opened; Task { @MainActor in if wait { try? await Task.sleep(for: .milliseconds(360)) }; if visible, !leaving, title == item { shape?(z) } } }
     /// Formats of a file that Apple's player reads by itself.
@@ -231,7 +243,8 @@ final class PlayerModel: ObservableObject {
         net.aspect = Double(max(m.width, 1)) / Double(max(m.height, 1)); let far = source.hasPrefix("http")
         if let s = stream { keep(.mkv(m, head: e.head, instant: false, delay: 0) { s.read($0, $1) }) } else { keep(.mkv(m, head: e.head, instant: !far, delay: far ? 0.09 : 0, read: MKVCues.plain(source))) }
     }
-    @MainActor private func keep(_ r: Reel?) { net.reel?.stop(); net.reel = r; net.clock = { [weak self] in self?.clock ?? 0 }; net.stalled = { [weak self] in MainActor.assumeIsolated { self?.dry() } }; let full = net.aspect; r?.bars = { [weak self] v in MainActor.assumeIsolated { guard let self, self.net.reel === r, !self.leaving else { return }; self.crop = v; self.net.aspect = full / (1 - 2 * v); self.shape?(CGSize(width: full, height: 1 - 2 * v)) } }; if stream == nil { r?.survey() }; r?.arrived = { [weak self] in MainActor.assumeIsolated { guard let self else { return }; self.net.look(at: self.net.aim ?? self.time) } } }
+    @MainActor private func keep(_ r: Reel?) { net.reel?.stop(); net.reel = r; net.clock = { [weak self] in self?.clock ?? 0 }; net.stalled = { [weak self] in MainActor.assumeIsolated { self?.dry() } }; let full = net.aspect; r?.bars = { [weak self] v in MainActor.assumeIsolated { guard let self, self.net.reel === r, !self.leaving else { return }; self.crop = v; self.net.aspect = full / (1 - 2 * v); self.shape?(CGSize(width: full, height: 1 - 2 * v)) } }; if guess > 0 { r?.presume(guess) }; if stream == nil { r?.survey() }; r?.arrived = { [weak self] in MainActor.assumeIsolated { guard let self else { return }; self.net.look(at: self.net.aim ?? self.time) } } }
+    private var guess = 0.0   // the next episode most likely has the same black bars
     private var turns = 0; private let spare = Switch()
     private final class Switch { private let l = NSLock(); private var v = false; var on: Bool { get { l.withLock { v } } set { l.withLock { v = newValue } } } }   // the film can spare some bandwidth right now
     /// Runs with the download meter: saves passing pictures, and fetches the one under a resting pointer if that can't disturb the film.
@@ -290,11 +303,11 @@ final class PlayerModel: ObservableObject {
     private func taste(_ a: Double, _ b: Double) async -> [([Float], [Float], Double)] {
         guard let e = engine else { return [] }; final class Once { let l = NSLock(); var c: CheckedContinuation<[([Float], [Float], Double)], Never>?; func give(_ x: [([Float], [Float], Double)]) { l.withLock { c?.resume(returning: x); c = nil } } }; let o = Once()
         return await withCheckedContinuation { c in o.c = c; DispatchQueue.global().asyncAfter(deadline: .now() + 0.35) { o.give([]) }
-            e.sound(from: a, to: b, wait: false) { d in DispatchQueue.global(qos: .userInteractive).async { guard let ear = Ear(e.head) else { return o.give([]) }; var l: [Float] = [], r = l; for x in d { guard let (_, p) = ear.hear(x, from: a, to: b), let c = p.floatChannelData else { continue }; let n = Int(p.frameLength), wide = p.format.channelCount >= 6; for i in 0..<n { let m = wide ? (c[2][i] * 0.7071) : 0; l.append(c[0][i] + m + (wide ? c[4][i] * 0.7071 : 0)); r.append(c[min(1, Int(p.format.channelCount) - 1)][i] + m + (wide ? c[5][i] * 0.7071 : 0)) } }; o.give(l.isEmpty ? [] : [(l, r, 48000)]) } } }
+            e.sound(from: a, to: b, wait: false) { d in DispatchQueue.global(qos: .userInteractive).async { guard let ear = Ear(e.head) else { return o.give([]) }; var l: [Float] = [], r = l; for x in d { guard let (_, p) = ear.hear(x, from: a, to: b), let c = p.floatChannelData else { continue }; let n = Int(p.frameLength), wide = p.format.channelCount >= 6; for i in 0..<n { let m = wide ? (c[2][i] * 0.2) : 0; l.append(c[0][i] + m + (wide ? c[4][i] * 0.7071 : 0)); r.append(c[min(1, Int(p.format.channelCount) - 1)][i] + m + (wide ? c[5][i] * 0.7071 : 0)) } }; o.give(l.isEmpty ? [] : [(l, r, 48000)]) } } }
     }
     /// Shows the controls, then hides them once the mouse rests.
     func wake() {
-        if !controls { controls = true }; hide?.cancel(); MainActor.assumeIsolated { if ready, !leaving, let i = player.currentItem, i.presentationSize.width > 0 { if engine != nil { Tape.shared.warm() }; net.near = true; net.tap(i, wide: wide) } }
+        if !controls { controls = true }; hide?.cancel(); MainActor.assumeIsolated { if ready, !leaving, let i = player.currentItem, i.presentationSize.width > 0 { if engine != nil { Tape.shared.warm() }; net.near = true; net.tap(i, wide: wide, dolby: engine?.media.dolbyVision == 5) } }
         hide = Task { @MainActor [weak self] in
             try? await Task.sleep(for: .seconds(2.5)); guard let self, !Task.isCancelled, self.visible, !self.scrubbing, self.tray == .none, self.net.aim == nil, self.past == nil else { return }   // never hide what is in use
             self.controls = false; self.net.near = false; if !self.seeking, !self.net.waiting, !self.net.lit { self.net.ease() }; if self.playing { NSCursor.setHiddenUntilMouseMoves(true) }
@@ -303,12 +316,12 @@ final class PlayerModel: ObservableObject {
     private var peek: Task<Void, Never>?
     /// Pointing shows the lens. Dragging also starts fetching that spot before the button is released.
     @MainActor func aim(at t: Double, dragging: Bool) {
-        guard ready else { return }; let t = min(max(0, t), max(0, duration - 1)); let way = t >= (net.aim ?? 0) ? 1.0 : -1; net.aim = t; spare.on = calm; if let i = player.currentItem { Self.timed("tap") { net.tap(i, wide: wide) } }; if !controls { controls = true }; net.reel?.want(t); net.look(at: t); if net.reel?.picture(at: t, exact: true) == nil { glimpse(t, going: way) }; guard dragging else { return }
+        guard ready else { return }; let t = min(max(0, t), max(0, duration - 1)); let way = t >= (net.aim ?? 0) ? 1.0 : -1; net.aim = t; spare.on = calm; if let i = player.currentItem { Self.timed("tap") { net.tap(i, wide: wide, dolby: engine?.media.dolbyVision == 5) } }; if !controls { controls = true }; net.reel?.want(t); net.look(at: t); if net.reel?.picture(at: t, exact: true) == nil { glimpse(t, going: way) }; guard dragging else { return }
         if !scrubbing { left = target ?? time }; scrubbing = true; time = t; peek?.cancel(); peek = Task { @MainActor [weak self] in try? await Task.sleep(for: .milliseconds(140)); while let self, !Task.isCancelled, self.net.aim != nil, self.glimpsing >= 0, self.net.reel?.picture(at: t, exact: true) == nil { try? await Task.sleep(for: .milliseconds(30)) }; guard let self, !Task.isCancelled, let s = self.stream else { return }; s.hint(self.net.byte(t, s.status.size)) }
     }
     @MainActor func aimEnded() { if !scrubbing { net.aim = nil; glimpse?.cancel(); glimpsing = -1; if !seeking { stream?.hint(-1) }; if !seeking, !net.waiting { net.ease() }; wake() } }
     @Published private(set) var backs = 0; @Published private(set) var ons = 0   // the arrows turn once for every jump, from the keyboard too
-    func skip(_ s: Double) { if s < 0 { backs += 1 } else { ons += 1 }; let t = (target ?? (ready && !scrubbing ? clock : time)) + s; let held = -pressed.timeIntervalSinceNow < 0.09; if MainActor.assumeIsolated({ Self.timed("nip") { nip(to: t) } }) { return }
+    func skip(_ s: Double) { guard crossing == nil else { return }; if s < 0 { backs += 1 } else { ons += 1 }; let t = (target ?? (ready && !scrubbing ? clock : time)) + s; let held = -pressed.timeIntervalSinceNow < 0.09; if MainActor.assumeIsolated({ Self.timed("nip") { nip(to: t) } }) { return }
         later?.cancel(); pressed = Date(); guard held, seeking else { return seek(to: t) }; let n = min(max(0, t), max(0, duration - 1)); time = n; target = n; later = Task { @MainActor [weak self] in try? await Task.sleep(for: .milliseconds(110)); if !Task.isCancelled { self?.seek(to: n) } } }   // a held key adds up, and only the last place is fetched
     func scrub(_ on: Bool) { scrubbing = on; if !on { glimpse?.cancel(); glimpsing = -1; peek?.cancel(); if let l = left, abs(l - time) > 5 { remember(l) }; left = nil; seek(to: near(time)) } }
     /// On the timeline one point is several seconds. Within those, this picks the moment that can start soonest.
@@ -332,7 +345,7 @@ final class PlayerModel: ObservableObject {
     var wide: Bool { picture.contains("HDR") || picture.contains("Dolby Vision") || picture.contains("HLG") }
     /// The pictures for the light: the very frame on screen now, then any small one from nearby, then the real frame ahead the moment it can be decoded.
     @MainActor private func travel(to t: Double, _ mine: Int, here: Bool, hop: Bool) {
-        net.hop = hop; if !net.travelling { net.left = nil }; net.ahead = nil
+        net.hop = hop; net.was = nil; net.will = nil; if !net.travelling { net.left = nil }; net.ahead = nil
         Task { @MainActor [weak self] in
             if here { try? await Task.sleep(for: .milliseconds(320)) }; guard let self, self.turn == mine, self.seeking else { return }   // what is already here needs no journey
             let lamp = Lamp.shared, reel = self.net.reel; if !self.net.travelling { self.net.left = await self.see() }; guard self.turn == mine, self.seeking else { if self.turn == mine, !self.net.waiting { self.net.ease() }; return }; self.net.travelling = true
@@ -344,8 +357,8 @@ final class PlayerModel: ObservableObject {
     private static let trace = ProcessInfo.processInfo.environment["TEST_LAMP"] != nil
     @MainActor func see() async -> Vista? {
         if let i = carried { carried = nil; return await Task.detached(priority: .userInitiated) { Lamp.shared.make(i, exact: true) }.value }   // a short skip was still running out of memory
-        guard let item = player.currentItem else { return nil }; let o = net.tap(item, wide: wide)
-        let began = Date(); while -began.timeIntervalSinceNow < (stream == nil ? 0.5 : 0.2) { if let b = o.copyPixelBuffer(forItemTime: CMTime(seconds: clock, preferredTimescale: 60000), itemTimeForDisplay: nil) { if Self.trace { print(String(format: "live frame after %.0f ms", -began.timeIntervalSinceNow * 1000)) }; return await Task.detached(priority: .userInitiated) { Lamp.shared.make(CIImage(cvPixelBuffer: b), exact: true) }.value }; try? await Task.sleep(for: .milliseconds(8)) }
+        guard let item = player.currentItem else { return nil }; let o = net.tap(item, wide: wide, dolby: engine?.media.dolbyVision == 5)
+        let began = Date(); while -began.timeIntervalSinceNow < (stream == nil ? 0.5 : 0.2) { if let b = o.copyPixelBuffer(forItemTime: CMTime(seconds: clock, preferredTimescale: 60000), itemTimeForDisplay: nil) { if Self.trace { print(String(format: "live frame after %.0f ms", -began.timeIntervalSinceNow * 1000)) }; return await Task.detached(priority: .userInitiated) { Lamp.shared.make(Dolby.picture( b), exact: true) }.value }; try? await Task.sleep(for: .milliseconds(8)) }
         let now = clock; guard let full = net.reel?.full else { return nil }; return await Task.detached(priority: .userInitiated) { full(now).flatMap { Lamp.shared.make($0.0, exact: true) } }.value
     }
     /// The film ran dry while playing: its own frame waits in the light.
@@ -413,7 +426,7 @@ final class PlayerModel: ObservableObject {
     @MainActor private func start(at want: Double, on: Bool) {
         guard let item = player.currentItem else { return }; let t = handy(want), again = nipping, j = Date(); began = j; turn += 1; let mine = turn; aimedAt = t; target = want
         if !again { resting?.cancel(); resting = nil; voice?.cancel(); voice = nil; Tape.shared.drop(wind); wind = nil; gone?.glide(to: 0, over: 0.05); if on { fader.glide(to: 0, over: 0.03) }; if reopening { reopening = false } }
-        let face = Self.timed("face") { relay?.frame() ?? net.at(item)?.copyPixelBuffer(forItemTime: CMTime(seconds: clock, preferredTimescale: 60000), itemTimeForDisplay: nil).map { CIImage(cvPixelBuffer: $0) } }, here = clock
+        let face = Self.timed("face") { relay?.frame() ?? net.at(item)?.copyPixelBuffer(forItemTime: CMTime(seconds: clock, preferredTimescale: 60000), itemTimeForDisplay: nil).map { Dolby.picture($0) } }, here = clock
         relay?.stop(); Tape.shared.hand(deck, over: 0.04); let r = Relay(t, runs: on); relay = r; net.relay = r; net.joined = false; net.hop = true; net.ahead = nil; nipping = true; captions.show(at: t)
         if let face { net.left = Self.timed("quick") { Lamp.shared.quick(face) } } else if !again { net.left = nil; once(here, item) { [weak self] i in if let self, self.turn == mine, self.net.ahead == nil { self.net.left = Lamp.shared.quick(i) } } }   // no picture at hand because nobody looked at the controls: it comes out of memory too
         net.blink = true; r.first = { i in let v = Lamp.shared.quick(i); DispatchQueue.main.async { [weak self] in MainActor.assumeIsolated { guard let self, self.turn == mine, self.nipping else { return }; self.net.ahead = v; if Self.trace { print(String(format: "skip: new picture ready after %.0f ms", -j.timeIntervalSinceNow * 1000)) } } } }; Self.timed("feed") { feed(r, item) }
@@ -454,13 +467,13 @@ final class PlayerModel: ObservableObject {
     /// Rapid presses collapse into one jump to the latest position.
     static func timed<T>(_ n: String, _ f: () -> T) -> T { guard trace else { return f() }; let d = Date(), v = f(), ms = -d.timeIntervalSinceNow * 1000; if ms > 6 { print(String(format: "main thread held %.0f ms by %@", ms, n)) }; return v }
     func seek(to t: Double) {
-        let t = min(max(0, t), max(0, duration - 1)); if let o = target, abs(o - t) > 3 { MainActor.assumeIsolated { net.fill = 0 } }; time = t; let far = nipping || seeking && abs((aimedAt ?? t) - t) > 3; target = t; guard !seeking || far else { return }   // small steps collapse, a new place replaces the old one at once
-        let was = nipping ? relay?.now() : nil, now = was ?? clock, here = Self.timed("loaded") { loaded(t) }, hop = abs(t - now) <= 20, busy = seeking || nipping; MainActor.assumeIsolated { unnip(keep: true) }; aimedAt = t; turn += 1; let mine = turn
+        guard crossing == nil else { return }; let t = min(max(0, t), max(0, duration - 1)); if let o = target, abs(o - t) > 3 { MainActor.assumeIsolated { net.fill = 0 } }; time = t; let far = nipping || seeking && abs((aimedAt ?? t) - t) > 3; target = t; guard !seeking || far else { return }   // small steps collapse, a new place replaces the old one at once
+        let was = nipping ? relay?.now() : nil, now = was ?? clock, here = Self.timed("loaded") { loaded(t) }, hop = abs(t - now) <= 20, busy = seeking || nipping; MainActor.assumeIsolated { unnip(keep: true) }; aimedAt = t; turn += 1; let mine = turn; Swell.shared.end()
         if !direct, !here { if let s = stream { MainActor.assumeIsolated { Self.timed("jump") { s.jump(net.byte(t, s.status.size)) } } }; engine?.jump(to: t) }   // what is loaded stays loaded, and nothing on its way is thrown out
         handed = false; seeking = true; MainActor.assumeIsolated { if net.recall { net.recall = false }; if reopening { reopening = false } }; if player.timeControlStatus != .paused { resume = true }
         MainActor.assumeIsolated { resting?.cancel(); resting = nil; drop(); if !busy { net.running = true; net.way = t < now ? -1 : 1 }; let other = here ? nil : twin(near: now), drift = resume && net.running && (other != nil || !hop), gap = busy && fader.silent || !resume ? 0 : here ? 0.09 : 0.12
             travel(to: t, mine, here: here && hop, hop: hop); gone?.glide(to: 0, over: 0.15); if drift { voice?.cancel(); voice = nil; if hop { fader.glide(to: 0, over: 0.5) } else { fader.sink(over: other == nil ? 0.6 : 1.25); if !busy, let e = engine, let tb = player.currentItem?.timebase { let f = fader; Tape.shared.leave(e, at: now, { CMTimebaseGetTime(tb).seconds }) { f.glide(to: 0, over: 0.07) } } } } else if !busy || net.running { hush(gap) }
-            Tape.shared.drop(wind); wind = nil; if !hop, resume, let e = engine, let i = other ?? player.currentItem { wind = Tape.shared.arrive(e, at: t) { i.timebase.map { CMTimebaseGetTime($0).seconds } ?? t } }; if let other { send(other, to: t, mine, hop: hop) }
+            Tape.shared.drop(wind); wind = nil; if !hop, resume, let e = engine, let i = other ?? player.currentItem { wind = Tape.shared.arrive(e, at: t) { i.timebase.map { CMTimebaseGetTime($0).seconds } ?? t } }; if let other { send(other, to: t, mine, hop: hop) }; if !hop, resume { sing(mine, from: now, back: t < now) }
             // Fetching has already begun. Meanwhile the old scene comes to rest on a frame, instead of being cut off. From there the parallax carries the movement on
             Task { @MainActor [weak self] in let from = Date(); if gap > 0, !drift { try? await Task.sleep(for: .seconds(gap)) }
                 while drift, let self, mine == self.turn, self.visible, !self.leaving, self.net.running, -from.timeIntervalSinceNow < (other == nil ? 0.6 : 0.45) { try? await Task.sleep(for: .milliseconds(15)) }
@@ -468,6 +481,13 @@ final class PlayerModel: ObservableObject {
                 guard let self, mine == self.turn, self.visible, !self.leaving, self.seeking else { return }; if self.partner != nil { self.handed = true; return }   // the old scene plays on under the blur until the new one takes over
                 self.net.running = false; self.go(to: t, mine, hop: hop) } }
     }
+    /// The sound of a far jump: what was just heard turns into what is heard next, in step with the lens.
+    @MainActor private func sing(_ mine: Int, from was: Double, back: Bool) {
+        guard direct || engine != nil, !Motion.calm, !player.isMuted || Tape.test else { return }; let next = wind, old = direct ? player.currentItem : nil
+        Task { @MainActor [weak self] in guard let own = old != nil ? Swell.shared.heard(old).map({ [$0] }) : await self?.taste(max(0, was - 5), was), !own.isEmpty else { return }; let from = Date(); while let self, self.turn == mine, self.visible, !self.net.lit, self.net.travelling || self.seeking, -from.timeIntervalSinceNow < 1.5 { try? await Task.sleep(for: .milliseconds(8)) }
+            guard let self, self.turn == mine, self.visible, !self.leaving, self.net.lit else { return }; Swell.shared.begin(home: false, film: own, jump: true, back: back); var met = false
+            while self.turn == mine, self.visible, !self.leaving, self.net.travelling || self.net.lit { Swell.shared.follow(self.net.focus * 0.75, self.net.turned); if !met, self.net.turned < 0.6, let a = next?.all() { met = true; Swell.shared.meet(a.0, a.1) }; try? await Task.sleep(for: .milliseconds(16)) }
+            if self.turn == mine { Swell.shared.end() } } }   // a new jump takes the sound over by itself
     /// The way there with the same player, for what is already loaded, and for files it reads by itself.
     @MainActor private func go(to t: Double, _ mine: Int, hop: Bool) {
         player.automaticallyWaitsToMinimizeStalling = false   // show the new frame as soon as it exists
@@ -478,11 +498,11 @@ final class PlayerModel: ObservableObject {
     /// The same film once more, for the second player.
     @MainActor private func twin(near t: Double) -> AVPlayerItem? {
         let i: AVPlayerItem; if direct { guard let a = player.currentItem?.asset else { return nil }; i = AVPlayerItem(asset: a) } else { guard let u = engine?.fork(near: t) else { return nil }; i = AVPlayerItem(url: u) }; i.preferredForwardBufferDuration = direct ? 0 : engine.map(ahead) ?? 20   // what is known about the file is shared, so nothing has to be read twice
-        i.allowedAudioSpatializationFormats = Taste.stereo ? [] : .monoStereoAndMultichannel; return i
+        i.allowedAudioSpatializationFormats = Taste.stereo ? [] : .monoStereoAndMultichannel; if direct { Swell.shared.film(i) }; return i
     }
     /// The way there with a second player. A player needs a whole second to leave a place, however fast the film arrives. So another one gets the new scene ready out of sight, while this one still comes to rest.
     @MainActor private func send(_ i: AVPlayerItem, to t: Double, _ mine: Int, hop: Bool) {
-        let q = AVPlayer(), eye = net.eye(player.currentItem?.presentationSize ?? .zero, wide), from = Date(); i.add(eye)
+        let q = AVPlayer(), eye = net.eye(player.currentItem?.presentationSize ?? .zero, wide, dolby: engine?.media.dolbyVision == 5), from = Date(); i.add(eye)
         q.isMuted = player.isMuted; q.volume = 0; q.automaticallyWaitsToMinimizeStalling = false; net.stage?(q); q.replaceCurrentItem(with: i); partner = q; warm = false
         Task { @MainActor [weak self] in
             while i.status == .unknown, self?.turn == mine, -from.timeIntervalSinceNow < 6 { try? await Task.sleep(for: .milliseconds(6)) }
@@ -518,6 +538,62 @@ final class PlayerModel: ObservableObject {
     }
 }
 
+// MARK: from one episode straight into another
+/// The running picture melts into the next episode exactly as it melts into another place of the same film. The old one stays until the new one stands there, so it can always come back.
+extension PlayerModel {
+    /// This film has all it needs for a while, so the line is free for something else. `short`: it needs the line itself.
+    @MainActor var plenty: Bool {
+        guard ready, playing, !seeking, !net.waiting, resting == nil, duration > 0 else { return false }; let t = clock, left = duration - t
+        if let s = stream { let size = s.status.size, a = net.byte(t, size); return s.have([a, max(a + 1, size)]).first ?? 0 > 0.995 || left > 130 && s.have([a, max(a + 1, net.byte(t + 120, size))]).first ?? 0 > 0.995 }; return reserve(t) >= min(16, left - 0.8)
+    }
+    @MainActor var short: Bool { net.waiting || !seeking && playing && reserve(clock) < min(5, duration - clock - 1) }
+    /// `taken`: from here on it is the other episode. `back`: it stays with this one, and why; nil if it was called off.
+    @MainActor func cross(_ a: Ahead, taken: @escaping () -> Void, back: @escaping (String?) -> Void) {
+        guard crossing == nil, visible, !leaving, !homing, ready, error == nil, !show.on, !swapping, !reopening else { return }
+        if nipping { unnip() }; let was = min(target ?? clock, duration - 0.5), from = Date(), on = playing; resting?.cancel(); resting = nil; later?.cancel(); drop(); turn += 1; let mine = turn
+        crossing = a; seeking = true; resume = true; playing = true; target = nil; aimedAt = nil; forget?.cancel(); past = nil; left = nil; net.aim = nil; glimpse?.cancel(); glimpsing = -1; stream?.hint(-1); hide?.cancel(); controls = false; if tray != .none { withAnimation(Motion.tuck) { tray = .none } }
+        net.recall = false; net.start = false; net.hop = false; net.way = 1; net.left = nil; net.ahead = nil; net.running = on; net.stage?(a.q)
+        voice?.cancel(); voice = nil; Tape.shared.drop(wind); wind = nil; fader.sink(over: 1.25); if on, let e = engine, let tb = player.currentItem?.timebase { let f = fader; Tape.shared.leave(e, at: was, { CMTimebaseGetTime(tb).seconds }) { f.glide(to: 0, over: 0.07) } }
+        func here() -> Bool { turn == mine && visible && !leaving && crossing === a }
+        Task { @MainActor in
+            async let heard = taste(max(0, was - 5), was); net.left = await see(); guard here() else { return crossed(a) }; net.travelling = true; let first = net.left; if Self.trace || Ahead.trace { print(String(format: "cross: lens after %.0f ms, next one ready: ", -from.timeIntervalSinceNow * 1000) + (a.ready ? "yes" : "no")) }
+            let own = await heard; if here(), !own.isEmpty, !Motion.calm, !player.isMuted || Tape.test { Swell.shared.begin(home: false, film: own, jump: true); Task { @MainActor in var next: Tape.Deck?, met = false   // the same sound as between two places of one film: out of this episode's own, into that of the next
+                while turn == mine, visible, !leaving, net.travelling || net.lit { Swell.shared.follow(net.focus * 0.75, net.turned); if next == nil { next = wind }; if !met, net.turned < 0.6, let s = next?.all() { met = true; Swell.shared.meet(s.0, s.1) }; try? await Task.sleep(for: .milliseconds(16)) }; if turn == mine || !visible || leaving { Swell.shared.end() } } }
+            while here(), !a.ready, a.failed == nil, -from.timeIntervalSinceNow < 45 { if net.heavy, player.rate > 0 { net.running = false; player.pause() }; try? await Task.sleep(for: .milliseconds(8)) }   // under the full blur the old one rests, and leaves the line to the new one
+            guard here() else { return crossed(a) }
+            guard a.ready, !a.off, let i = a.item, let o = a.eye else { self.back(to: was, mine, first, on: on); return back(a.off ? nil : a.failed ?? "This episode takes too long to load.") }
+            if let e = a.engine { wind = Tape.shared.arrive(e, at: a.at) { i.timebase.map { CMTimebaseGetTime($0).seconds } ?? a.at } }; let z0 = size(player.currentItem, engine), z1 = size(i, a.engine); net.was = (net.aspect, crop); net.will = z0 == z1 || z1.height <= 0 ? (net.aspect, crop) : (z1.width / z1.height, 0); net.ahead = a.view; let there = Date()
+            while here(), !a.off, !net.lit && -there.timeIntervalSinceNow < 0.5 || net.lit && !net.heavy && -there.timeIntervalSinceNow < 2.8 { try? await Task.sleep(for: .milliseconds(5)) }
+            guard here() else { return crossed(a) }; if a.off { self.back(to: was, mine, first, on: on); return back(nil) }; take(a, i, o, mine, taken); if Self.trace || Ahead.trace { print(String(format: "cross: the next one takes over after %.2f s, from %.2f", -from.timeIntervalSinceNow, a.at)); let c = a.at; Task { @MainActor in while turn == mine, clock < c + 0.02, -from.timeIntervalSinceNow < 12 { try? await Task.sleep(for: .milliseconds(4)) }; let run = -from.timeIntervalSinceNow; while turn == mine, net.lit, -from.timeIntervalSinceNow < 15 { try? await Task.sleep(for: .milliseconds(8)) }; print(String(format: "cross: moves after %.2f s, sharp after %.2f s", run, -from.timeIntervalSinceNow)) } }
+        }
+    }
+    /// Esc on the way: back out of the blur, to where it was.
+    @MainActor func callOff() { crossing?.callOff() }
+    @MainActor private func crossed(_ a: Ahead) { if crossing === a { crossing = nil; net.was = nil; net.will = nil }; if partner == nil { net.stage?(nil) }; a.drop() }
+    @MainActor private func back(to t: Double, _ mine: Int, _ v: Vista?, on: Bool) {
+        crossing = nil; net.was = nil; net.will = nil; net.stage?(nil); net.running = false; net.ahead = v; let over = t > duration - 1.5; resume = on && !over; playing = resume; target = t; if !direct, let e = engine, !e.has(t) { e.jump(to: t) }; go(to: t, mine, hop: false)
+    }
+    @MainActor private func size(_ i: AVPlayerItem?, _ e: Engine?) -> CGSize { e.map { CGSize(width: $0.media.width, height: $0.media.height) } ?? i?.presentationSize ?? .zero }
+    /// Behind the blur the new episode becomes the film. Everything that belonged to the old one goes with it.
+    @MainActor private func take(_ a: Ahead, _ i: AVPlayerItem, _ o: AVPlayerItemVideoOutput, _ mine: Int, _ taken: () -> Void) {
+        let old = fader, e0 = engine, s0 = stream, same = size(player.currentItem, engine) == size(i, a.engine), crop0 = crop, aspect0 = net.aspect
+        a.take(); net.running = false; detach(); load?.cancel(); meter?.cancel(); fetch?.cancel(); captions.clear(); captions.shift = 0; next = nil; soon = nil; Diary.shared.end()
+        audios = []; texts = []; found = []; audio = nil; text = nil; looking = false; problem = ""; asked = false; groups = [:]; glass = nil; objects = 0; loaded = 1; progress = ""; detail = ""
+        a.q.isMuted = player.isMuted; player = a.q; base = nil; engine = a.engine; stream = a.stream; direct = a.engine == nil; far = a.stream == nil && (a.last?.url?.hasPrefix("http") ?? false); duration = a.long; time = a.at; begin = a.at; net.track = []; net.cells = []; net.next = []; net.seen = []; net.still = nil; net.stream = stream; net.marks = a.media?.marks ?? []; net.duration = duration
+        attach(); fader = Fader(a.q, 0); net.adopt(i, o); if let e = engine { i.preferredForwardBufferDuration = ahead(e); listen(e) } else { i.preferredForwardBufferDuration = 0 }
+        watch = i.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { if i.status == .failed { self?.fail(i.error?.localizedDescription ?? "Playback failed.") } } }
+        title = a.last?.name ?? ""; last = a.last; thing = "episode"
+        guess = same ? crop0 : 0; crop = guess   // the window changes its shape once, together with the picture, or not at all
+        if let m = a.media, let e = engine { offer(m); label(m, e); reel(m, e, m.source); if !same { fit(CGSize(width: m.width, height: m.height)) } } else if let u = a.link { Task { @MainActor in await offer(i) }; measure(i, u, fits: !same) }
+        guess = 0; if same { net.aspect = aspect0 }; net.will = nil
+        pulse(); objectWillChange.send(); gone = old; old.after { old.finish() }; DispatchQueue.main.asyncAfter(deadline: .now() + 2.5) { old.player.replaceCurrentItem(with: nil); e0?.stop(); s0?.close() }
+        crossing = nil; target = a.at; landed(a.at, mine, hop: false); taken()
+    }
+    /// What the engine tells while a film runs.
+    @MainActor private func pulse() { meter = Task { @MainActor [weak self] in while !Task.isCancelled { guard let self else { return }; let busy = self.ready && (self.seeking && !self.nipping || self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
+        if let s = self.stream { let x = s.status; self.net.duration = self.duration; self.net.tick(x, busy: busy); self.gather(x.size); self.net.look(at: self.net.aim ?? self.time); self.glance(s, x.size) } else { self.net.stall(busy); self.gather(0) }; try? await Task.sleep(for: .milliseconds(self.net.aim != nil || self.net.waiting ? 200 : 450)) } } }
+}
+
 struct VideoSurface: NSViewRepresentable {
     let player: AVPlayer; let crop, aspect: Double; let hdr: Bool; let net: Signal
     final class Surface: NSView { private(set) var video = AVPlayerLayer(); private var waiting: AVPlayerLayer?; let clip = CALayer(); var crop = 0.0, aspect = 16.0 / 9; weak var net: Signal?; private var eye: NSKeyValueObservation?, looking = false; static let trace = ProcessInfo.processInfo.environment["TEST_PULSE"] != nil
@@ -551,7 +627,7 @@ struct PlayerView: View {
             Dawn(net: model.net, crop: model.crop, hdr: range != "standard" && model.wide, high: range != "standard")
             if model.reopening, model.error == nil { Murmur(player: model).frame(maxWidth: .infinity, maxHeight: .infinity).allowsHitTesting(false) }
             if let e = model.error { VStack(spacing: 14) { Text("Can't play this video").font(.system(size: 28, weight: .semibold)); Text(e).font(.system(size: 15)).foregroundStyle(.white.opacity(0.6)).multilineTextAlignment(.center).frame(maxWidth: 520); Button("Go Back", action: back).controlSize(.large).padding(.top, 6) } }
-            GeometryReader { g in CaptionView(c: model.captions, height: g.size.height).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom).padding(.bottom, g.size.height * 0.06).offset(y: shown ? -104 : 0).animation(shown ? Motion.rise : Motion.sink, value: shown) }.allowsHitTesting(false)
+            GeometryReader { g in CaptionView(c: model.captions, height: g.size.height).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom).padding(.bottom, g.size.height * 0.06).offset(y: model.tray == .episodes ? 30 - Episodes.tall(g.size.height) : shown ? -104 : 0).animation(shown ? Motion.rise : Motion.sink, value: shown) }.allowsHitTesting(false)
             LinearGradient(colors: [.black.opacity(0.5), .clear], startPoint: .top, endPoint: .bottom).frame(height: 120).frame(maxHeight: .infinity, alignment: .top).offset(y: shown ? 0 : -130).animation(shown ? Motion.rise : Motion.sink, value: shown).allowsHitTesting(false)
             LinearGradient(colors: [.clear, .black.opacity(0.42), .black.opacity(0.78)], startPoint: .top, endPoint: .bottom).frame(height: 260).frame(maxHeight: .infinity, alignment: .bottom).offset(y: shown ? 0 : 280).animation(shown ? Motion.rise : Motion.sink, value: shown).allowsHitTesting(false)
             VStack(alignment: .leading, spacing: 12) {   // no bar: the title and controls stand on the picture itself, and only small pieces are glass
@@ -560,7 +636,7 @@ struct PlayerView: View {
                     VStack(alignment: .leading, spacing: 0) { if !model.small.isEmpty { Text(model.small).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white.opacity(0.75)).lineLimit(1) }; Text(model.title).font(.system(size: 30, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6).frame(height: 40) }.shadow(color: .black.opacity(0.4), radius: 10).modifier(Rise(on: up, order: 0, far: 134)); Spacer(minLength: 20)
                     if model.ready { HStack(spacing: 14) {
                         Button { model.show(.audio) } label: { Group { if Formats.proud(model.picture.split(separator: "|").map(String.init) + [model.sound]).isEmpty { Image(systemName: "waveform").font(.system(size: 20, weight: .semibold)) } else { Formats(labels: model.picture.split(separator: "|").map(String.init) + [model.sound], height: 20) } }.opacity(model.show.on ? 0 : model.tray == .none || model.tray == .audio ? 1 : 0.45).frame(minWidth: 34).frame(height: 34).contentShape(Rectangle()) }.buttonStyle(Press()).help(model.bright ? "Sound and picture" : "Sound").accessibilityLabel(model.bright ? "Sound and picture" : "Sound").padding(.trailing, 4)   // what you get is also where you change it
-                        if model.stream != nil { choice("arrow.down.circle", "Download", .net) }; choice("captions.bubble", "Subtitles", .text)
+                        if model.stream != nil { choice("arrow.down.circle", "Download", .net) }; choice("captions.bubble", "Subtitles", .text); if model.series { Color.clear.frame(width: 34, height: 34) }   // the episodes' button stands here, see `Door`
                     }.shadow(color: .black.opacity(0.4), radius: 8).overlay(alignment: .leading) { let on = model.past != nil   // the way back always has the same place, whatever the title
                         Button { model.goBack() } label: { HStack(spacing: 7) { Image(systemName: "arrow.uturn.backward").font(.system(size: 12, weight: .bold)); Text(clock(model.pastFace)).font(.system(size: 14, weight: .semibold)).monospacedDigit() }.padding(.horizontal, 16).frame(height: 34).contentShape(Capsule()) }
                             .buttonStyle(Press()).modifier(Smoke(shape: Capsule())).fixedSize().scaleEffect(on ? 1 : 0.001, anchor: UnitPoint(x: 0.5, y: 1.4)).alignmentGuide(.leading) { $0.width + 18 }.allowsHitTesting(on).help("Back to where you were").accessibilityHidden(!on) }.modifier(Rise(on: up, order: 1, far: 134)) }
@@ -574,12 +650,11 @@ struct PlayerView: View {
                     Text("-" + clock(model.duration - model.time)).font(.system(size: 14, weight: .medium)).monospacedDigit().foregroundStyle(.secondary)
                 }.frame(height: 34).modifier(Rise(on: up, order: 1, far: 134)).zIndex(1)
             }.padding(.horizontal, 32).padding(.bottom, 26)
-            if model.next != nil { let on = model.closing && model.tray == .none
-                Button { model.next?.go() } label: { Label("Next Episode", systemImage: "forward.end.fill").font(.headline).padding(.horizontal, 22).frame(height: 46).foregroundStyle(.black).background(.white, in: Capsule()) }.buttonStyle(Press()).help(model.next?.name ?? "").accessibilityLabel("Next Episode, \(model.next?.name ?? "")")
-                    .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(.trailing, 32).padding(.bottom, 32).offset(y: !on ? 120 : shown ? -106 : 0).animation(on ? Motion.rise : Motion.sink, value: on).animation(shown ? Motion.rise : Motion.sink, value: shown).allowsHitTesting(on).accessibilityHidden(!on) }
+            Offers(o: model.onward, free: model.tray == .none, up: shown) { model.onward.accept() }
             if model.tray != .none { Color.clear.contentShape(Rectangle()).onTapGesture { model.show(.none) } }   // click anywhere else to close
             GeometryReader { g in let rows = model.trayFace == .audio ? model.audios.count : model.texts.count + model.found.count + 2, tall = min(g.size.height - 220, 480, model.trayFace == .audio ? 66 + CGFloat(max(rows, model.roomy ? 0 : 1)) * 61 + (model.roomy ? 48 : 0) + (model.bright ? 58 : 0) : 74 + CGFloat(rows) * 58)
-                Popout(open: model.tray != .none, anchor: UnitPoint(x: model.trayFace == .net ? 0.82 : model.trayFace == .audio ? (model.stream == nil ? 0.66 : 0.53) : 0.953, y: 1)) { if model.trayFace == .net { NetPanel(net: model.net) } else { TrackList(model: model, c: model.captions, kind: model.trayFace) } }.frame(width: 360, height: model.trayFace == .net ? 218 : tall).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(.trailing, 32).padding(.bottom, 126) }
+                Popout(open: model.tray != .none && model.tray != .episodes, anchor: UnitPoint(x: (model.trayFace == .net ? 0.82 : model.trayFace == .audio ? (model.stream == nil ? 0.66 : 0.53) : 0.953) - (model.series ? 0.133 : 0), y: 1)) { if model.trayFace == .net { NetPanel(net: model.net) } else { TrackList(model: model, c: model.captions, kind: model.trayFace) } }.frame(width: 360, height: model.trayFace == .net ? 218 : tall).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(.trailing, 32).padding(.bottom, 126) }
+            Episodes(model); if model.series, model.ready { Door(model: model, shown: shown) }
             Button(action: back) { Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold)).shadow(color: .black.opacity(0.35), radius: 4).frame(width: 40, height: 40).contentShape(Circle()) }.buttonStyle(.plain).modifier(Smoke(shape: Circle())).help("Back (Esc)")
                 .padding(.leading, 92).padding(.top, 8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).offset(y: shown ? 0 : -80).animation(Motion.rise(shown, 1), value: shown)
                 .onChange(of: shown) { _, on in lights(on) }.onDisappear { lights(true) }
@@ -587,7 +662,7 @@ struct PlayerView: View {
         .foregroundStyle(.white).ignoresSafeArea().onContinuousHover { if case .active = $0 { model.wake() } }.onAppear { model.wake() }
     }
     func lights(_ on: Bool) { for k in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] { NSApp.windows.first { $0.styleMask.contains(.resizable) }?.standardWindowButton(k)?.isHidden = !on } }
-    var up: Bool { shown && model.error == nil }
+    var up: Bool { shown && model.error == nil && model.tray != .episodes }
     var shown: Bool { !model.homing && (model.controls || !model.playing || model.tray != .none) }
     /// Plain icons, the same kind as play and skip. The open one stays bright while the others step back.
     func choice(_ i: String, _ help: String, _ t: PlayerModel.Tray) -> some View { Button { model.show(t) } label: { Image(systemName: i).font(.system(size: 20, weight: .semibold)).opacity(model.tray == .none || model.tray == t ? 1 : 0.45).frame(width: 34, height: 34).contentShape(Rectangle()) }.buttonStyle(Press()).help(help).accessibilityLabel(help) }
@@ -597,8 +672,11 @@ struct PlayerView: View {
 /// Swift side of the torrent engine.
 final class Torrent {
     private var handle: UnsafeMutableRawPointer?
-    init(_ hash: String, _ trackers: [String], _ file: Int?) {
-        let mb = UserDefaults.standard.integer(forKey: "memory"), capacity = Int64(mb == 0 ? 256 : min(max(mb, 64), 1024)) << 20
+    private static var usual: Int64 { let mb = UserDefaults.standard.integer(forKey: "memory"); return Int64(mb == 0 ? 256 : min(max(mb, 64), 1024)) << 20 }
+    /// `mb`: how much of it may be held; nil for as much as the film that is being watched gets.
+    func room(_ mb: Int?) { if let handle { stream_room(handle, mb.map { Int64($0) << 20 } ?? Self.usual) } }
+    init(_ hash: String, _ trackers: [String], _ file: Int?, room: Int? = nil) {
+        let capacity = room.map { Int64($0) << 20 } ?? Self.usual
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/AtmosCinema"); try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         handle = stream_open(hash, trackers.joined(separator: "\n"), Int32(file ?? -1), capacity, dir.appendingPathComponent("network.dat").path)
     }

@@ -23,6 +23,8 @@ void stream_jump(void *s, int64_t pos);
 void stream_hint(void *s, int64_t pos, int64_t length);
 /// Copies what is in memory from `pos` on, without waiting or fetching. Returns how many bytes.
 int64_t stream_read(void *s, int64_t pos, int64_t length, char *out);
+/// How much of the film may be held from now on. A film that is only being got ready keeps little.
+void stream_room(void *s, int64_t capacity);
 void stream_close(void *s);
 #ifdef __cplusplus
 }

@@ -14,7 +14,7 @@ final class Vista {
 
 /// Everything the light needs to know for one frame. Each value has one job, see `Sky`.
 struct Beam { var size = SIMD2<Float>(1, 1); var time: Float = 0, dusk: Float = 0; var frame = SIMD4<Float>(0, 0, 1, 1), tint = SIMD4<Float>(1, 1, 1, 0)
-    var here: Float = 0, light: Float = 0, near: Float = 0, far: Float = 0, dawn: Float = 0, deep: Float = 0, breath: Float = 0, crop: Float = 0, had: Float = 0, calm: Float = 0, aspect: Float = 1.78, veil: Float = 1, room: Float = 0, mean: Float = 0.2, high0: Float = 0.6, high1: Float = 0.9, whole: Float = 0, slideA: Float = 0, slideB: Float = 0, own: Float = 0, move: Float = 0, way: Float = 1, pass: Float = 0, glow: Float = 0, focus: Float = -0.1, lensA: Float = 0, lensB: Float = 0 }
+    var here: Float = 0, light: Float = 0, near: Float = 0, far: Float = 0, dawn: Float = 0, deep: Float = 0, breath: Float = 0, crop: Float = 0, had: Float = 0, calm: Float = 0, aspect: Float = 1.78, veil: Float = 1, room: Float = 0, mean: Float = 0.2, high0: Float = 0.6, high1: Float = 0.9, whole: Float = 0, slideA: Float = 0, slideB: Float = 0, own: Float = 0, move: Float = 0, way: Float = 1, pass: Float = 0, glow: Float = 0, focus: Float = -0.1, lensA: Float = 0, lensB: Float = 0, cropB: Float = 0; var frameB = SIMD4<Float>() }   // frameB, cropB: where the new scene lies, if its film has another shape
 
 /// Draws the light on the graphics chip, in the film's own dynamic range. The shader is compiled once in the background when the app starts, because there is no Xcode here to do it earlier.
 final class Lamp {
@@ -60,11 +60,11 @@ final class Lamp {
         DispatchQueue.global(qos: .userInteractive).async { [self] in var s: Depth.Scale?; let d = Depth.shared.map(i, ci, device, queue, &s); DispatchQueue.main.async { if v.depth == nil { v.depth = d; v.scale = s } } }; return v
     }
     /// How near everything is in a frame of the running film.
-    func depth(_ b: CVPixelBuffer, _ s: inout Depth.Scale?) -> MTLTexture? { depth(CIImage(cvPixelBuffer: b), &s) }
+    func depth(_ b: CVPixelBuffer, _ s: inout Depth.Scale?) -> MTLTexture? { depth(Dolby.picture(b), &s) }
     func depth(_ i: CIImage, _ s: inout Depth.Scale?) -> MTLTexture? { Depth.shared.map(i, ci, device, queue, &s) }
     /// The running film as a texture, prepared for the lens like every other picture. Two are kept: the place being left and the one arrived at.
     static let wide = 2560; private var film: [MTLTexture?] = [nil, nil], frame = [0, 0], held: [(MTLTexture, MTLTexture, Int, Float)?] = [nil, nil]
-    func film(_ b: CVPixelBuffer, _ k: Int, in c: MTLCommandBuffer) -> MTLTexture? { film(CIImage(cvPixelBuffer: b), k, in: c) }
+    func film(_ b: CVPixelBuffer, _ k: Int, in c: MTLCommandBuffer) -> MTLTexture? { film(Dolby.picture(b), k, in: c) }
     func film(_ i: CIImage, _ k: Int, in c: MTLCommandBuffer) -> MTLTexture? {
         let e = i.extent, W = min(Self.wide,  Int(e.width)), H = Int((CGFloat(W) * e.height / e.width).rounded()); if film[k]?.width != W || film[k]?.height != H { film[k] = sheet(W, H) }; guard let t = film[k] else { return nil }
         let to = CIRenderDestination(mtlTexture: t, commandBuffer: c); to.isFlipped = true; to.colorSpace = Self.space; to.isClamped = false; guard (try? ci.startTask(toRender: W == Int(e.width) ? i : i.transformed(by: CGAffineTransform(scaleX: CGFloat(W) / e.width, y: CGFloat(H) / e.height)), to: to)) != nil else { return nil }
@@ -122,7 +122,7 @@ final class Lamp {
     private static let written = """
     #include <metal_stdlib>
     using namespace metal;
-    struct Beam { float2 size; float time, dusk; float4 frame, tint; float here, light, near, far, dawn, deep, breath, crop, had, calm, aspect, veil, room, mean, high0, high1, whole, slideA, slideB, own, move, way, pass, glow, focus, lensA, lensB; };
+    struct Beam { float2 size; float time, dusk; float4 frame, tint; float here, light, near, far, dawn, deep, breath, crop, had, calm, aspect, veil, room, mean, high0, high1, whole, slideA, slideB, own, move, way, pass, glow, focus, lensA, lensB, cropB; float4 frameB; };
     struct V { float4 at [[position]]; float2 uv; };
     constexpr sampler smooth(filter::linear, mip_filter::linear, address::clamp_to_edge);
     vertex V sheet(uint i [[vertex_id]]) { float2 p = float2((i << 1) & 2, i & 2); V o; o.at = float4(p * float2(2, -2) + float2(-1, 1), 0, 1); o.uv = p; return o; }
@@ -134,8 +134,6 @@ final class Lamp {
         for (int i = 0; i < n; ++i) { float a = float(i) * 2.39996323 + turn, d = sqrt((float(i) + 0.5) / float(n)) * r; s += t.sample(smooth, uv + float2(cos(a), sin(a) * aspect) * d, level(lod)); } return s / float(n); }
     // The space the light moves through. Nothing in the light may be sharper than the picture it falls on, so r is how far out of focus that is just now
     float space(texture2d<float> depth, float2 uv, float r, float aspect, float turn) { float s = 0, k = 0, lod = max(0.0, log2(r * 518.0 * 0.45)); for (int i = 0; i < 44; ++i) { float a = float(i) * 2.39996323 + turn, d = sqrt((float(i) + 0.5) / 44.0), w = 1.0 - 0.75 * d * d; s += depth.sample(smooth, uv + float2(cos(a), sin(a) * aspect) * d * r * 1.35, level(lod)).r * w; k += w; } return s / k; }
-    // What shines: only what has light in it, and near white only as far as the screen has room above it
-    float shines(float y, float room) { return smoothstep(0.03, 0.32, y) * mix(1.0 - 0.65 * smoothstep(0.55, 0.95, y), 1.0, saturate(room)); }
 
     // Two soft maps of the distance. The first carries the sheen. The second decides where the new scene arrives first and is so wide that nothing of any outline is left in it: a change of scene must never look like something cut out
     fragment float4 field(V v [[stage_in]], constant Beam& b [[buffer(0)]], constant float2& k [[buffer(1)]], texture2d<float> depth [[texture(0)]]) { if (depth.get_width() < 2) return float4(v.uv.y, v.uv.y, 0, k.y); float s = 0, t = 0;
@@ -194,26 +192,28 @@ final class Lamp {
     fragment float4 seen(V v [[stage_in]], constant float2& f [[buffer(0)]], texture2d<float> soft [[texture(0)]], texture2d<float> own [[texture(1)]], texture2d<float> depth [[texture(2)]]) {
         float off = 1.0 - depth.sample(smooth, v.uv, level(0)).r; return float4(mix(own.sample(smooth, v.uv, level(0)).rgb, toSeen(soft.sample(smooth, v.uv, level(0)).rgb), smoothstep(0.0, 0.08, off)), 1); }
     fragment float4 scene(V v [[stage_in]], constant Beam& b [[buffer(0)]], texture2d<float> filmA [[texture(0)]], texture2d<float> filmB [[texture(1)]], texture2d<float> orderA [[texture(2)]], texture2d<float> orderB [[texture(3)]], texture2d<float> depthA [[texture(4)]], texture2d<float> depthB [[texture(5)]], texture2d<float> ownA [[texture(6)]], texture2d<float> ownB [[texture(7)]], texture2d<float> softA [[texture(8)]], texture2d<float> softB [[texture(9)]], texture2d<float> thickA [[texture(10)]], texture2d<float> thickB [[texture(11)]]) {
-        float2 q = (v.uv * b.size - b.frame.xy) / b.frame.zw; if (any(q < 0.0) || any(q > 1.0)) return float4(0);
-        float2 uv = float2(q.x, mix(b.crop, 1.0 - b.crop, q.y)); float n = hash(v.at.xy), turn = n * 6.2831853, cover = 0.0; float3 col = 0;
+        // Two films can have two shapes. Each scene keeps its own, so neither is ever stretched into the other's
+        bool other = b.frameB.z > 0.0; float4 place2 = other ? b.frameB : b.frame; float2 q = (v.uv * b.size - b.frame.xy) / b.frame.zw, p2 = (v.uv * b.size - place2.xy) / place2.zw;
+        float inA = any(q < 0.0) || any(q > 1.0) ? 0.0 : 1.0, inB = any(p2 < 0.0) || any(p2 > 1.0) ? 0.0 : 1.0; if (inA + inB < 0.5) return float4(0);
+        float cutB = other ? b.cropB : b.crop; float2 uv = float2(q.x, mix(b.crop, 1.0 - b.crop, q.y)), ub = float2(p2.x, mix(cutB, 1.0 - cutB, p2.y)); float n = hash(v.at.xy), turn = n * 6.2831853, cover = 0.0; float3 col = 0;
         float suit = mix(1.3, 0.65, smoothstep(0.02, 0.45, b.mean)); float2 hi = float2(b.high0, b.high1);   // Dark scenes need more sheen to show it, bright ones less
         // Both scenes arrive here as the lens sees them. The change between them has no shape of its own: while both are there, everything is so far out of focus that neither can be told from the other
-        float2 fa = softA.sample(smooth, uv, level(0)).rg, fb = softB.sample(smooth, uv, level(0)).rg; float za = fa.x, zb = fb.x, had = step(0.5, b.had);
+        float2 fa = softA.sample(smooth, uv, level(0)).rg, fb = softB.sample(smooth, ub, level(0)).rg; float za = fa.x, zb = fb.x, had = step(0.5, b.had);
         // The new scene comes in through the depth: it is there first where the old one is farthest away and reaches what is nearest last, like the blur before it. The distance is taken so soft that no outline is left in it, and light leans on it: what glows in the new scene is there a little earlier
         float turned = b.here;
         if (turned > 0.0005 && turned < 0.9995) {
             float place = had > 0.5 ? mix(mix(fa.y, fa.x, 0.75), mix(fb.y, fb.x, 0.75), 0.25) : mix(fb.y, fb.x, 0.75);
-            turned = out(saturate(place * 0.88 + 0.12 * (1.0 - smoothstep(0.12, 0.80, light(filmB, uv, b.aspect)))), b.here, 0.40);
+            turned = out(saturate(place * 0.88 + 0.12 * (1.0 - smoothstep(0.12, 0.80, light(filmB, ub, b.aspect)))), b.here, 0.40);
         }
         if (had > 0.5 && turned < 0.995) {
             float gone = defocus(za, b.focus);
             float4 t = thickA.sample(smooth, uv, level(0));
-            col = mix(filmA.sample(smooth, uv, level(0)).rgb, t.rgb, t.a);
+            col = mix(filmA.sample(smooth, uv, level(0)).rgb, t.rgb, t.a) * inA;
             cover = max(smoothstep(0.0, 0.02, gone), min(1.0, b.glow * 3.0));
         }
         if (turned > 0.001) {
-            float4 t = thickB.sample(smooth, uv, level(0));
-            float3 c = mix(filmB.sample(smooth, uv, level(0)).rgb, t.rgb, t.a);
+            float4 t = thickB.sample(smooth, ub, level(0));
+            float3 c = mix(filmB.sample(smooth, ub, level(0)).rgb, t.rgb, t.a) * inB;
             if (cover > 0.001) {
                 // Use the lens's already diffuse light. A bounded bias preserves
                 // the endpoints and avoids sampling two full blur kernels per pixel.
@@ -228,17 +228,22 @@ final class Lamp {
         // It catches on what is brighter than its surroundings, hair, cloth, wet leaves, the way real light glides over things, and the rest gives back a little of it, so the picture as a whole stays as bright as the film
         float y = bright(col);
         // Things answer by their own brightness, measured against the scene they are in: what is bright there catches the lamp, what is dark lets it pass and stays dark. So the light plays along what is already there and never lies over it
-        float2 l = mix(lamp(softA, uv, b.pass, b.aspect), lamp(softB, uv, b.pass, b.aspect), turned) * b.glow; float own = lit(y, b.mean), s = l.x * smoothstep(0.40, 0.80, own), gain = 0.38 * suit;
-        col *= 1.0 + (s * gain * shines(y, b.room) - 0.05 * gain * b.glow) * b.tint.rgb;
-        // Contrast follows the lamp too. It is taken from the picture's own brightness and never from what stands beside it, because that would draw outlines
-        col *= pow(clamp((y + 0.04) / (b.mean + 0.04), 0.3, 3.0), 0.12 * s);
-        col *= pow(1.0 + smoothstep(b.high0 * 0.6, b.high1, y) * s * 2.4 * b.room, 0.4545);   // highlights go above white where the screen can
-        col = toSeen(toReal(col) + l.y * 0.012 * smoothstep(0.25, 0.70, own) * min(1.0, 0.25 + 2.0 * b.mean) * b.tint.rgb);   // the lit air
+        float2 l = mix(lamp(softA, uv, b.pass, b.aspect), lamp(softB, ub, b.pass, b.aspect), turned) * b.glow; float own = lit(y, b.mean), s = l.x * smoothstep(0.40, 0.80, own), gain = 0.38 * suit;
+        // The lamp is an exposure, counted in stops of real light, as in a camera: it opens where the lamp is and closes a little everywhere else, so the light stands out without having to be strong
+        float3 light = toReal(col); float top = max(light.r, max(light.g, light.b));
+        float stops = s * (5.0 * gain + 0.16 * log2(clamp((y + 0.04) / (b.mean + 0.04), 0.3, 3.0))) - 0.42 * b.glow * (1.0 - s);   // contrast follows the lamp too. It is taken from the picture's own brightness and never from what stands beside it, because that would draw outlines
+        if (stops <= 0.0 || top < 0.0001) light *= exp2(stops);
+        else {   // the roll-off of film: every place only uses a part of the room it still has up to white, or above it where the screen can. So nothing clips, what is brightest keeps its drawing, and all three colours rise together
+            float white = max(1.0 + 0.8 * b.room, top), room = 0.62 * (white - top) + 0.0001, rise = room * (1.0 - exp(-top * (exp2(stops) - 1.0) / room));
+            light *= 1.0 + rise / top * mix(float3(1.0), b.tint.rgb / max(b.tint.r, max(b.tint.g, b.tint.b)), 0.5);
+        }
+        col = toSeen(light);
+        col = toSeen(toReal(col) + l.y * 0.012 * saturate(1.15 - max(col.r, max(col.g, col.b))) * smoothstep(0.25, 0.70, own) * min(1.0, 0.25 + 2.0 * b.mean) * b.tint.rgb);   // the lit air
         col *= 1.0 + 0.012 * b.breath;   // the waiting blur breathes
         cover *= 1.0 - smoothstep(0.0, 1.0, b.dawn);
         cover *= b.veil;
         // With the film's own frame at hand, the two are mixed here and the result is never see-through: macOS would mix them slightly too dark
-        if (b.whole > 0.5 && cover < 0.999) { float3 film = (b.whole > 1.5 ? ownB : ownA).sample(smooth, uv, level(0)).rgb; col = mix(film, col, cover); cover = 1.0; }
+        if (b.whole > 0.5 && cover < 0.999) { float3 film = b.whole > 1.5 ? ownB.sample(smooth, ub, level(0)).rgb * inB : ownA.sample(smooth, uv, level(0)).rgb * inA; col = mix(film, col, cover); cover = 1.0; }
         return float4((col + (n - 0.5) / 700.0 * step(0.002, bright(col))) * cover, cover);
     }
     """

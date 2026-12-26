@@ -36,6 +36,7 @@ enum Catalog {
 final class Images {
     static let shared = Images(); private let cache = NSCache<NSString, CGImage>()
     init() { cache.totalCostLimit = 96 << 20 }
+    func forget(_ urls: [String?], _ px: Int) { for u in urls { if let u { cache.removeObject(forKey: "\(px)|\(u)" as NSString) } } }
     func ready(_ url: String, _ px: Int) -> CGImage? { cache.object(forKey: "\(px)|\(url)" as NSString) }
     func load(_ url: String, _ px: Int) async -> CGImage? {
         if let i = ready(url, px) { return i }

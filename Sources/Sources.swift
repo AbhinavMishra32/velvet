@@ -88,7 +88,7 @@ struct Version: Identifiable {
 struct Kin: Codable { var source: String, group: String?, hash: String?, crew: String, resolution: String, look: String, sound: String, origin: String, bytes: Double
     init(_ v: Version) { source = v.source; group = v.group; hash = v.infoHash; crew = v.crew; resolution = v.resolution; look = v.look; sound = v.sound; origin = v.origin; bytes = v.bytes } }
 
-struct Episode: Codable, Identifiable, Hashable { let id: String; var season: Int?, episode: Int?, number: Int?, name: String?, title: String?, overview: String?, description: String?, thumbnail: String?, released: String?, still: String?, part: String?   // part: the season's own name, if it has one
+struct Episode: Codable, Identifiable, Hashable { let id: String; var season: Int?, episode: Int?, number: Int?, name: String?, title: String?, overview: String?, description: String?, thumbnail: String?, released: String?, still: String?, minutes: Int?, part: String?   // part: the season's own name, if it has one
     var index: Int { episode ?? number ?? 0 }; var label: String { name ?? title ?? "Episode \(index)" } }
 
 final class Finder: ObservableObject {
