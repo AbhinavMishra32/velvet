@@ -17,6 +17,7 @@ final class Sky {
     private var air = Coil(), breath: Float = 0   // how much the waiting blur breathes, and where in the breath it is
     private var sway = SIMD4<Float>(1, 0, 0, 1), tempo: Float = 1, count = -1   // no two passes of the light are quite the same
     private func vary() { guard Int(pass) != count else { return }; count = Int(pass); sway = SIMD4(Float.random(in: 0...1) < 0.35 ? -sway.x : sway.x, .random(in: -0.10...0.10), .random(in: -0.16...0.16), .random(in: 0.92...1.18)); tempo = .random(in: 0.88...1.12) }   // it only changes while the light is outside the picture
+    private var last: Float = 0                   // the light's closing pass, 0 to 1
     static let sigh: Float = 6.4                  // seconds for one breath
     var back = false       // out of the film, into its page: the light comes from the distance towards you
     var haste: Float = 1   // a film that starts takes less time over it than a far jump
@@ -37,7 +38,7 @@ final class Sky {
     var heavy: Bool { hop || come > 0 || ring.x > 0.66 }
     private func anew() { come = 0 }
     func turn(_ x: Bool, _ now: Date = Date(), way w: Float = 1) { guard x != on else { return }; on = x
-        if x { if over { anew(); ring = Coil(); goal = Coil(); glow = Coil(); air = Coil(); breath = 0; pass = 0; count = -1; lead = 0; born = now; to = nil; from = nil; at = now } else { lead = min(0.8, max(0, ring.x)) }; came = now; dawn = Coil(); over = false } else { left = now } }
+        if x { if over { anew(); ring = Coil(); goal = Coil(); glow = Coil(); air = Coil(); breath = 0; pass = 0; count = -1; last = 0; lead = 0; born = now; to = nil; from = nil; at = now } else { lead = min(0.8, max(0, ring.x)); last = 0 }; came = now; dawn = Coil(); over = false } else { left = now } }
     /// A sharper picture of the same place takes over without a seam, because both are still out of focus. Another place starts anew.
     func see(from a: Vista?, to v: Vista?, _ now: Date = Date()) { if nip { if let a, a !== from { from = a; if to != nil { to = nil; come = 0 } }; if let v, v !== to { to = v }; return }; if from == nil || ring.x < 0.03 { from = a ?? from }; guard v !== to else { return }; if v == nil { if let o = to, come > 0.5 { from = o }; anew() }; if let o = to, let v, come > 0 { if o.part < 1 { return }; v.before = o; v.part = 0 }; to = v }
     /// Once everything is sharp, the film itself is drawn.
@@ -67,7 +68,8 @@ final class Sky {
             let s = Float(now.timeIntervalSince(left)), back = come > (hop ? 0.55 : 0.50) && to?.exact == true && !slow; if to != nil { change(hop ? 0.16 : 1.6) }
             aim = back ? 0 : hop ? 0.55 : walk(true, 1); pace = back ? (hop ? 0.7 : 2.3) : hop ? 0.4 : lead < 0.5 ? 0.42 : 1.55
             if back, gentle { let f = fall ?? goal.x, q = min(1, max(0, (f - 0.40) / 0.35)); fall = max(0, f - dt * (0.9 * q + (1 - q) * max(0.06, f))); aim = fall!; pace = 0.6 } else { fall = nil }   // it walks back too: a spring alone would coast through the sharp part
-            let lost = to?.exact != true && s > (hop ? 0.18 : 1.2); if film && (lost || settled || s > (hop ? 2 : 10)) || s > 11 { dawn.pull(1.06, hop ? 0.2 : 0.3, 1, dt); if dawn.x >= 1, clear || s > 12 { over = true } }
+            let lost = to?.exact != true && s > (hop ? 0.18 : 1.2); let ends = !hop && !back && !slow && to?.exact == true && !Motion.calm && last < 1   // the film takes over once the light has passed
+            if film && (lost || settled && !ends || s > (hop ? 2 : 10)) || s > 11 { dawn.pull(1.06, hop ? 0.2 : 0.3, 1, dt); if dawn.x >= 1, clear || s > 12 { over = true } }
         }
         // Slow the lens through the subject, leaving the deep blend on its own clock.
         if !hop, fall == nil, aim == 0 || lead >= 0.5 {
@@ -75,17 +77,19 @@ final class Sky {
             pace *= 1 + (aim == 0 ? 1.0 : 0.55) * zone * zone * (3 - 2 * zone)
         }
         goal.ease(aim, hop || aim == lead || fall != nil ? 0.22 : 0.45, dt); ring.ease(goal.x, pace, dt)   // the goal glides too, so even the push on the spring never starts or stops at once
-        vary(); let next = pass + dt / (Self.loop * tempo), end = !on && Int(next) > Int(pass); if !end { pass = next }; glow.pull(hop || end || ring.x > 0.6 ? 0 : 1, 0.6, 1, dt)   // a pass that has begun is finished, also when the film is there
+        vary(); let next = pass + dt / (Self.loop * tempo * (pass < 1 && on ? 0.8 : 1)), end = !on && Int(next) > Int(pass); if !end { pass = next }; glow.pull(hop || end || ring.x > (pass < 1 ? 0.7 : 0.6) ? 0 : 1, pass < 0.5 ? 0.4 : 0.6, 1, dt)   // a pass that has begun is finished, also when the film is there
         // Where it has to wait fully out of focus, the blur breathes: it opens and closes a little, slowly. Only the last, softest step of it moves: the lens before it stays exactly as it is, otherwise lamps would jump
         let real = dt / (hop ? 1 : Self.speed * haste), waits = !Motion.calm && aim > 0.5 && ring.x > 0.5 && waited > 1.2
         air.ease(waits ? 1 : 0, waits ? 3.2 : 1.1, real); breath = waits || air.x > 0.01 ? breath + real / Self.sigh : 0; let sigh = min(1, max(0, air.x)) * sin(2 * .pi * breath)
         var b = Beam(); b.pass = pass.truncatingRemainder(dividingBy: 1); b.glow = min(1, max(0, glow.x)); b.time = Float(now.timeIntervalSince(born)); b.had = from == nil ? 0 : 1; b.here = to == nil ? 0 : here; b.focus = focus; b.breath = sigh; b.sway = sway
-        // Let the arriving highlights lead the return of detail. The wave finishes
-        // as focus reaches the background, independent of the buffering loop.
         if !hop && !on && to?.exact == true && come > 0.5 && !slow {
-            let progress = min(1, max(0, 1 - ring.x / 0.74))
-            b.pass = back ? 0.84 - 0.76 * progress : 0.08 + 0.76 * progress
-            b.glow = 0.95 * sin(.pi * progress) * (2 * come - 1)
+            if back {   // out of the distance, together with the page
+                let progress = min(1, max(0, 1 - ring.x / 0.74)); b.pass = 0.84 - 0.76 * progress; b.glow = 0.95 * sin(.pi * progress) * (2 * come - 1)
+            } else {   // the light opened the change, and it closes it: when the new picture is almost sharp it passes through it once more, on its own clock, over the running film
+                if last == 0, ring.x < 0.17, come >= 0.98 { count = -1; vary() }; if last > 0 || ring.x < 0.17 && come >= 0.98 { last = min(1, last + dt / 2.3) }
+                func soft(_ a: Float, _ z: Float) -> Float { let k = min(1, max(0, (last - a) / (z - a))); return k * k * (3 - 2 * k) }
+                b.pass = last > 0 ? 0.05 + 0.90 * last : b.pass; b.glow = last > 0 ? soft(0, 0.2) * (1 - soft(0.76, 1)) : b.glow * min(1, max(0, (ring.x - 0.17) / 0.3)); b.sway = sway
+            }
         }
         b.dawn = min(1, dawn.x); return b
     }
