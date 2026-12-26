@@ -240,7 +240,7 @@ struct Tune: View {
 
 /// "What should I play?", answered in words. The app has already chosen; the others say what they are better at. A click ticks one, and Play beside it plays what is ticked. Everything there is waits one step to the right, in the same frame.
 struct Versions: View {
-    @ObservedObject var f: Finder; let room: CGFloat, openFile: () -> Void, play: () -> Void
+    @ObservedObject var f: Finder; @ObservedObject private var tale = Tale.shared; let room: CGFloat, openFile: () -> Void, play: () -> Void
     static let wide: CGFloat = 320, row: CGFloat = 54, foot: CGFloat = 46, shape = RoundedRectangle(cornerRadius: 22, style: .continuous)
     static let slim: CGFloat = 36
     /// The few answers are as tall as they need to be. The full list shows six copies and half of the next, so it is clear that it goes on.
@@ -257,7 +257,7 @@ struct Versions: View {
                 HStack { Button { withAnimation(Finder.grow) { f.every = false } } label: { HStack(spacing: 5) { Image(systemName: "chevron.left").font(.system(size: 9, weight: .bold)); Text("Back") }.frame(height: 32).contentShape(Rectangle()) }; Spacer(); Button("Open a File…", action: openFile).frame(height: 32) }.modifier(Foot())
             }.frame(width: Self.wide, height: h).offset(x: f.every ? 0 : Self.wide).allowsHitTesting(f.every).accessibilityHidden(!f.every)
         }.frame(width: Self.wide, height: h).clipShape(Self.shape).modifier(Smoke(shape: Self.shape, still: true))
-            .scaleEffect(on ? 1 : 0.001, anchor: UnitPoint(x: -0.62, y: 1 - 18 / h)).animation(Finder.grow, value: on).allowsHitTesting(on).accessibilityHidden(!on)
+            .scaleEffect(on ? 1 : 0.001, anchor: UnitPoint(x: tale.spot / Self.wide, y: 1 + 30 / h)).animation(Finder.grow, value: on).allowsHitTesting(on).accessibilityHidden(!on)
     }
     private struct Foot: ViewModifier { func body(content: Content) -> some View { content.buttonStyle(Press()).font(.system(size: 12)).foregroundStyle(.white.opacity(0.7)).padding(.leading, 40).padding(.trailing, 16).frame(height: 36) } }
     private func tick(_ me: Bool) -> some View { Image(systemName: "checkmark").font(.system(size: 12, weight: .bold)).scaleEffect(me ? 1 : 0.001).animation(Motion.small, value: me).frame(width: 14) }

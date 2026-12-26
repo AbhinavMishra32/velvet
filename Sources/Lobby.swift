@@ -14,7 +14,7 @@ struct Lobby: View {
         ScrollView(.vertical) {
             LazyVStack(alignment: .leading, spacing: 34) {
                 Marquee(b: b, size: CGSize(width: size.width, height: Self.high(size)), side: side, start: start).padding(.bottom, day.light ? 0 : -14).id("top")
-                if !open.isEmpty || !next.isEmpty { Midway(list: open, next: next, left: left, play: play) { d.remove($0) } go: { n, r in if b.tiles[n.id]?.title.background != n.title.background { b.tiles[n.id] = nil }; start(n.title, Hall.Seat(title: n.title, row: "", i: 0, look: .grand, wide: true, rect: r)) } }
+                if !open.isEmpty || !next.isEmpty { Midway(list: open, next: next, left: left, play: play) { d.remove($0) } go: { n, r in if b.tiles[n.id]?.title.background != n.title.background { b.tiles[n.id] = nil }; start(n.title, Hall.Seat(title: n.title, row: "", i: 0, look: .grand, wide: true, rect: r)) } show: { t, r in b.raise(t, from: Hall.Seat(title: t, row: "", i: 0, look: .grand, wide: true, rect: r)) } }
                 ForEach(b.rows) { r in Group { if r.look == .single { Solo(b: b, row: r, side: side, room: size, start: start) } else { Shelf(row: r, left: left, room: size) { b.raise($0.title, from: $0) } } }.id(r.id).transition(.offset(y: -80).combined(with: .opacity)) }
             }.padding(.bottom, 80).scrollTargetLayout().overlay(alignment: .topLeading) { Lift(b: b, size: size, side: side, lift: lift, start: start) }   // a card is part of the page it lies on: when that scrolls, it moves with its film, and goes back to wherever that is now
         }.scrollPosition($hall.at).scrollIndicators(.never).scrollDisabled(b.open != nil || b.searching)
@@ -214,7 +214,7 @@ struct Riser: View {
         let x: CGFloat = page ? Page.side : rest ? n.pad : spot.x - r.minX
         let foot: CGFloat = page ? lift : !rest ? r.maxY - spot.y + Go.high + Go.gap : wide ? n.pad - Lines.below(t) + (Plaque.big(c.from.width) ? 26 : 0) : -Lines.below(t) - 120   // the words of a poster wait below its edge
         return ZStack(alignment: .bottomLeading) {
-            Lines(title: t, tile: tile, label: solo, name: box, lines: page || c.broad ? 3 : 2, page: page, shut: !page && !on && !c.broad, news: news).geometryGroup().modifier(Rides(on: page, high: size.height)).offset(x: x, y: -foot)
+            Lines(title: t, tile: tile, label: solo, name: box, lines: page || c.broad ? 3 : 2, page: page, shut: !page && !on && !c.broad, news: news).modifier(Behind(on: page)).geometryGroup().modifier(Rides(on: page, high: size.height)).offset(x: x, y: -foot)
             HStack(spacing: 12) {
                 Button(action: start) { Go(label: news.map { "Play \($0.short)" } ?? "Play", left: Diary.shared.rest(c.title.id)) }.opacity(door.at == nil && !page ? 1 : 0)   // the page's own Play has taken over
                 Button(action: c.broad ? open : more) { Group { if c.broad { Marquee.Open(title: t) } else { Text("More Like This").font(.system(size: 15, weight: .medium)).padding(.horizontal, 18).frame(height: Go.high).contentShape(Capsule()) } } }.modifier(Smoke(shape: Capsule())).scaleEffect(page ? 0.2 : 1, anchor: .leading).opacity(page ? 0 : 1)   // it goes along with Play and into the button beside it
@@ -264,41 +264,47 @@ struct Marquee: View {
 
 /// What you are in the middle of, in the size of Apple's cards. A click goes straight on.
 private struct Midway: View {
-    let list: [Visit], next: [Premiere], left: CGFloat, play: (Visit, Double) -> Void, remove: (Visit) -> Void, go: (Premiere, CGRect) -> Void
+    let list: [Visit], next: [Premiere], left: CGFloat, play: (Visit, Double) -> Void, remove: (Visit) -> Void, go: (Premiere, CGRect) -> Void, show: (Title, CGRect) -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 13) {
             Text("Continue Watching").font(.system(size: 18, weight: .bold)).foregroundStyle(Paper.ink).padding(.leading, left).accessibilityAddTraits(.isHeader)
-            ScrollView(.horizontal) { LazyHStack(spacing: 20) { ForEach(next.filter(\.fresh)) { n in Next(n: n) { go(n, $0) } }; ForEach(list) { v in One(v: v) { play(v, $0) } remove: { remove(v) } }; ForEach(next.filter { !$0.fresh }) { n in Next(n: n) { go(n, $0) } } }.scrollTargetLayout() }.scrollTargetBehavior(.viewAligned).contentMargins(.leading, left, for: .scrollContent).contentMargins(.trailing, Lobby.inset, for: .scrollContent).scrollIndicators(.never).scrollClipDisabled().frame(height: 121)
+            ScrollView(.horizontal) { LazyHStack(spacing: 20) { ForEach(next.filter(\.fresh)) { n in Next(n: n) { go(n, $0) } show: { show(n.title, $0) } }; ForEach(list) { v in One(v: v) { play(v, $0) } remove: { remove(v) } show: { show(v.title, $0) } }; ForEach(next.filter { !$0.fresh }) { n in Next(n: n) { go(n, $0) } show: { show(n.title, $0) } } }.scrollTargetLayout() }.scrollTargetBehavior(.viewAligned).contentMargins(.leading, left, for: .scrollContent).contentMargins(.trailing, Lobby.inset, for: .scrollContent).scrollIndicators(.never).scrollClipDisabled().frame(height: 150)
         }
+    }
+    /// Three dots at the end of the line, as in Apple's TV app: the way to the show or the film itself, because a click on the card goes on playing
+    struct Dots<M: View>: View {
+        let bright: Bool, plain: Bool; @ViewBuilder let menu: M; @StateObject private var hand = Hand()
+        var body: some View { Menu { menu } label: { Image(systemName: "ellipsis").font(.system(size: 13, weight: .semibold)).foregroundStyle((plain ? Paper.ink : .white).opacity(hand.on ? 1 : bright ? 0.9 : 0.7)).frame(width: 40, height: 40).contentShape(Rectangle()) }
+            .menuStyle(.button).buttonStyle(.plain).menuIndicator(.hidden).fixedSize().padding(.trailing, 6).padding(.bottom, 2).onHover { h in withAnimation(Motion.small) { hand.on = h } }.accessibilityLabel("More") }
     }
     /// The episode after the last one you saw.
     struct Next: View {
-        let n: Premiere, open: (CGRect) -> Void; @StateObject private var box = ImageBox(); @StateObject private var logo = ImageBox(); @StateObject private var hand = Hand(); @StateObject private var own = Own(); final class Own: ObservableObject { var at = CGRect.zero }
+        let n: Premiere, open: (CGRect) -> Void, show: (CGRect) -> Void; @StateObject private var box = ImageBox(); @StateObject private var logo = ImageBox(); @StateObject private var hand = Hand(); @StateObject private var own = Own(); final class Own: ObservableObject { var at = CGRect.zero }
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
             Button { open(own.at) } label: { ZStack(alignment: .bottomLeading) {
-                Paper.empty; if let i = box.image { Image(decorative: i, scale: 2).resizable().scaledToFill().frame(width: 215, height: 121).clipped().transition(.settle) }
-                VStack(alignment: .leading, spacing: 9) {
+                Paper.empty; if let i = box.image { Image(decorative: i, scale: 2).resizable().scaledToFill().frame(width: 215, height: 150).clipped().transition(.settle) }
+                VStack(alignment: .leading, spacing: 14) {
                     if let l = logo.image { Image(decorative: l, scale: 2).renderingMode(l.isDark ? .template : .original).resizable().scaledToFit().frame(width: 104, height: 34, alignment: .bottomLeading) } else { Text(n.title.name).font(.system(size: 13, weight: .semibold)).lineLimit(1) }
-                    HStack(spacing: 7) { Image(systemName: "play.fill").font(.system(size: 10)); Text((n.fresh ? n.head : "Next") + " · " + n.short).font(.system(size: 11, weight: .semibold)).monospacedDigit().lineLimit(1) }
-                }.foregroundStyle(box.image == nil ? Paper.ink : .white).padding(12)
-            }.frame(width: 215, height: 121).clipShape(shape).overlay { shape.strokeBorder(.white.opacity(hand.on ? 0.4 : 0.1), lineWidth: hand.on ? 0.8 : 0.5) }.shadow(color: Paper.fall.opacity(hand.on ? 1 : 0), radius: 16, y: 10).scaleEffect(hand.on ? 1.045 : 1) }.buttonStyle(Press(deep: 0.97)).onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { own.at = $0 }.onHover { h in withAnimation(h ? Motion.reach : Motion.sink) { hand.on = h } }.accessibilityLabel("\(n.head), \(n.title.name)")
-                .task(id: n.episode.id) { async let a: Void = box.melt(n.title.background ?? n.title.art, CGSize(width: 215, height: 121)); async let l: Void = logo.load(n.show.logo ?? "https://images.metahub.space/logo/medium/\(n.id)/img", 420, clear: false); _ = await (a, l) }
+                    HStack(spacing: 7) { Image(systemName: "play.fill").font(.system(size: 10)); Text((n.fresh ? n.head : "Next") + " · " + n.short).font(.system(size: 12, weight: .semibold)).monospacedDigit().lineLimit(1) }.opacity(0.9).frame(height: 16)
+                }.foregroundStyle(box.image == nil ? Paper.ink : .white).padding(.horizontal, 13).padding(.bottom, 14)
+            }.frame(width: 215, height: 150).clipShape(shape).overlay { shape.strokeBorder(.white.opacity(hand.on ? 0.4 : 0.1), lineWidth: hand.on ? 0.8 : 0.5) } }.buttonStyle(Press(deep: 0.97)).overlay(alignment: .bottomTrailing) { Dots(bright: hand.on, plain: box.image == nil) { Button("Go to Show") { show(own.at) } } }.shadow(color: Paper.fall.opacity(hand.on ? 1 : 0), radius: 16, y: 10).scaleEffect(hand.on ? 1.045 : 1).onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { own.at = $0 }.onHover { h in withAnimation(h ? Motion.reach : Motion.sink) { hand.on = h } }.accessibilityLabel("\(n.head), \(n.title.name)")
+                .task(id: n.episode.id) { async let a: Void = box.melt(n.title.background ?? n.title.art, CGSize(width: 215, height: 150)); async let l: Void = logo.load(n.show.logo ?? "https://images.metahub.space/logo/medium/\(n.id)/img", 420, clear: false); _ = await (a, l) }
         }
     }
     struct One: View {
-        let v: Visit, play: (Double) -> Void, remove: () -> Void; @StateObject private var box = ImageBox(); @StateObject private var logo = ImageBox(); @StateObject private var hand = Hand(); @StateObject private var own = Own(); final class Own: ObservableObject { @Published var written = false }
+        let v: Visit, play: (Double) -> Void, remove: () -> Void, show: (CGRect) -> Void; @StateObject private var box = ImageBox(); @StateObject private var logo = ImageBox(); @StateObject private var hand = Hand(); @StateObject private var own = Own(); final class Own: ObservableObject { @Published var written = false; var at = CGRect.zero }
         var body: some View {
             let shape = RoundedRectangle(cornerRadius: 13, style: .continuous)
             Button { play(v.at) } label: { ZStack(alignment: .bottomLeading) {
-                Paper.empty; if let i = box.image { Image(decorative: i, scale: 2).resizable().scaledToFill().frame(width: 215, height: 121).clipped().transition(.settle) }
-                VStack(alignment: .leading, spacing: 9) {
+                Paper.empty; if let i = box.image { Image(decorative: i, scale: 2).resizable().scaledToFill().frame(width: 215, height: 150).clipped().transition(.settle) }
+                VStack(alignment: .leading, spacing: 14) {
                     if own.written { EmptyView() } else if let l = logo.image { Image(decorative: l, scale: 2).renderingMode(l.isDark ? .template : .original).resizable().scaledToFit().frame(width: 104, height: 34, alignment: .bottomLeading) } else { Text(v.title.name).font(.system(size: 13, weight: .semibold)).lineLimit(1) }
-                    HStack(spacing: 7) { Image(systemName: "play.fill").font(.system(size: 10)); ZStack(alignment: .leading) { Capsule().fill(.white.opacity(0.35)); Capsule().fill(.white).frame(width: max(4, 56 * v.share)) }.frame(width: 56, height: 4); Text((v.episode.map { "S\($0.season ?? 0), E\($0.index) · " } ?? "") + Resume.short(v.long - v.at)).font(.system(size: 11, weight: .semibold)).monospacedDigit().lineLimit(1) }
-                }.foregroundStyle(box.image == nil ? Paper.ink : .white).padding(12)
-            }.frame(width: 215, height: 121).clipShape(shape).overlay { shape.strokeBorder(.white.opacity(hand.on ? 0.4 : 0.1), lineWidth: hand.on ? 0.8 : 0.5) }.shadow(color: Paper.fall.opacity(hand.on ? 1 : 0), radius: 16, y: 10).scaleEffect(hand.on ? 1.045 : 1) }.buttonStyle(Press(deep: 0.97)).onHover { h in withAnimation(h ? Motion.reach : Motion.sink) { hand.on = h } }
-                .contextMenu { Button("Continue") { play(v.at) }; Button("Play from the Beginning") { play(0) }; Button("Remove from History") { remove() } }.accessibilityLabel("Continue \(v.title.name)")
-                .task(id: v.title.id) { async let a: Void = box.melt(v.title.background ?? v.title.art, CGSize(width: 215, height: 121)); async let l: Void = logo.load(v.title.logo ?? "https://images.metahub.space/logo/medium/\(v.title.id)/img", 420, clear: false); own.written = Written.has(v.title) ?? false; _ = await (a, l); if Written.has(v.title) == nil { let i = await Images.shared.load(v.title.background ?? v.title.art, 960), w = await Written.read(v.title, i); withAnimation(Motion.small) { own.written = w } } }
+                    HStack(spacing: 7) { Image(systemName: "play.fill").font(.system(size: 10)); ZStack(alignment: .leading) { Capsule().fill(.white.opacity(0.35)); Capsule().fill(.white).frame(width: max(4, 26 * v.share)) }.frame(width: 26, height: 4); Text((v.episode.map { "S\($0.season ?? 0), E\($0.index) · " } ?? "") + Resume.short(v.long - v.at)).font(.system(size: 12, weight: .semibold)).monospacedDigit().lineLimit(1) }.opacity(0.9).frame(height: 16)
+                }.foregroundStyle(box.image == nil ? Paper.ink : .white).padding(.horizontal, 13).padding(.bottom, 14)
+            }.frame(width: 215, height: 150).clipShape(shape).overlay { shape.strokeBorder(.white.opacity(hand.on ? 0.4 : 0.1), lineWidth: hand.on ? 0.8 : 0.5) } }.buttonStyle(Press(deep: 0.97)).overlay(alignment: .bottomTrailing) { Dots(bright: hand.on, plain: box.image == nil) { Button(v.title.type == "series" ? "Go to Show" : "Go to Film") { show(own.at) }; Button("Play from the Beginning") { play(0) }; Divider(); Button("Remove from History") { remove() } } }.shadow(color: Paper.fall.opacity(hand.on ? 1 : 0), radius: 16, y: 10).scaleEffect(hand.on ? 1.045 : 1).onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { own.at = $0 }.onHover { h in withAnimation(h ? Motion.reach : Motion.sink) { hand.on = h } }
+                .contextMenu { Button("Continue") { play(v.at) }; Button(v.title.type == "series" ? "Go to Show" : "Go to Film") { show(own.at) }; Button("Play from the Beginning") { play(0) }; Divider(); Button("Remove from History") { remove() } }.accessibilityLabel("Continue \(v.title.name)")
+                .task(id: v.title.id) { async let a: Void = box.melt(v.title.background ?? v.title.art, CGSize(width: 215, height: 150)); async let l: Void = logo.load(v.title.logo ?? "https://images.metahub.space/logo/medium/\(v.title.id)/img", 420, clear: false); own.written = Written.has(v.title) ?? false; _ = await (a, l); if Written.has(v.title) == nil { let i = await Images.shared.load(v.title.background ?? v.title.art, 960), w = await Written.read(v.title, i); withAnimation(Motion.small) { own.written = w } } }
         }
     }
 }

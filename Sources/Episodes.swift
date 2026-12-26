@@ -135,8 +135,10 @@ struct Slice: View {
 }
 
 /// How far the story of the open film is told.
-final class Tale: ObservableObject { static let shared = Tale(); @Published var tall: CGFloat = 0; @Published var rest: CGFloat = 0; @Published var whole = false; var more: Bool { tall > rest + 6 }   // rest: how high it is while folded
+final class Tale: ObservableObject { static let shared = Tale(); @Published var tall: CGFloat = 0; @Published var rest: CGFloat = 0; @Published var whole = false; @Published var aside = false; @Published var spot: CGFloat = 160; var more: Bool { tall > rest + 6 }   // rest: how high it is while folded
     @MainActor func flip(_ on: Bool? = nil) { let n = on ?? !whole; if n != whole { withAnimation(Motion.travel) { whole = n } } } }
+/// The versions stand in front of the words, so the words go out of focus behind the glass.
+struct Behind: ViewModifier { let on: Bool; @ObservedObject private var tale = Tale.shared; func body(content: Content) -> some View { let off = on && tale.aside; content.blur(radius: off ? 14 : 0).opacity(off ? 0 : 1).allowsHitTesting(!off) } }   // aside: the panel is open. spot: where the middle of its button is, from the left edge of Play
 /// What a film or an episode is about, in the sizes of Apple's TV app: three lines, two on a card. Where there is more, the last line fades out into MORE, and the story opens right where it stands; a click on it folds it again. It is laid out whole from the start, so not one word moves to another line.
 struct Plot: View {
     let title: Title; @ObservedObject var g: Guide; var page = false, lines = 3; @ObservedObject private var tale = Tale.shared; @StateObject private var o = Own(); final class Own: ObservableObject { @Published var tall: CGFloat = 0; @Published var whole = false }
