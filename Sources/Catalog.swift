@@ -156,7 +156,10 @@ enum Motion {
 
 extension CGImage {
     /// True for artwork that is dark all over, which can't be read on a picture. A dark logo with a bright part, like a glowing ring, keeps its colours.
-    var isDark: Bool {
+    /// Looked at once for each picture, because the cards ask every time they are drawn.
+    var isDark: Bool { Self.lock.lock(); defer { Self.lock.unlock() }; if let k = Self.known.object(forKey: self) { return k.boolValue }; let k = dim; Self.known.setObject(NSNumber(value: k), forKey: self); return k }
+    private static let lock = NSLock(); nonisolated(unsafe) private static let known = NSMapTable<CGImage, NSNumber>(keyOptions: [.weakMemory, .objectPointerPersonality], valueOptions: .strongMemory)
+    private var dim: Bool {
         var px = [UInt8](repeating: 0, count: 48 * 24 * 4)
         guard let c = CGContext(data: &px, width: 48, height: 24, bitsPerComponent: 8, bytesPerRow: 48 * 4, space: CGColorSpaceCreateDeviceRGB(), bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue) else { return false }
         c.draw(self, in: CGRect(x: 0, y: 0, width: 48, height: 24)); var light = 0.0, solid = 0.0, bright = 0.0
@@ -237,7 +240,7 @@ final class Browser: ObservableObject {
     }
     /// Opens a film over the history. Back leads to the history again.
     @MainActor func call(_ t: Title) { called = t; Task { @MainActor in async let s: Void = load(t, sharp: true); try? await Task.sleep(for: .milliseconds(20)); withAnimation(Motion.travel) { open = t }; await s } }
-    private var find: Task<Void, Never>?, settle: Task<Void, Never>?, tidy: Task<Void, Never>?, ahead: Task<Void, Never>?, loading = Set<String>()
+    private var find: Task<Void, Never>?, settle: Task<Void, Never>?, tidy: Task<Void, Never>?, ahead: Task<Void, Never>?, turned: Task<Void, Never>?, loading = Set<String>()
     func wrap(_ i: Int, _ n: Int) -> Int { ((i % n) + n) % n }
     var hero: Title? { marquee.isEmpty ? nil : marquee[wrap(act, marquee.count)] }
     var focus: Title? { eyed ?? hero }
@@ -265,7 +268,9 @@ final class Browser: ObservableObject {
     }
     @MainActor private func drop(_ t: Title) { if t != called, t != guest, !marquee.contains(t), !rows.contains(where: { $0.look == .single && $0.titles.first == t }), !flow.contains(where: { $0.title.id == t.id }) { tiles[t.id] = nil } }
     /// The next film at the top.
-    @MainActor func turn(by d: Int) { guard d != 0, open == nil, marquee.count > 1 else { return }; withAnimation(Motion.travel) { act += d }; look() }
+    @MainActor func turn(by d: Int) { guard d != 0, open == nil, marquee.count > 1 else { return }; withAnimation(Motion.travel) { act += d }
+        // the one you see is there already: what comes after it, and what can go, waits until the slide has come to rest
+        turned?.cancel(); guard tiles[marquee[wrap(act, marquee.count)].id]?.sharp == true else { return look() }; turned = Task { @MainActor in try? await Task.sleep(for: .milliseconds(750)); guard !Task.isCancelled else { return }; look() } }
     /// The arrow keys: along the row you are in, and from row to row.
     @MainActor func move(_ dx: Int, _ dy: Int) {
         guard open == nil, place == .home, !rows.isEmpty else { return }; if dx != 0 { return high ? turn(by: dx) : Hall.shared.walk(dx, self) }
