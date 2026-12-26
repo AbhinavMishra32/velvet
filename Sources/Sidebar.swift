@@ -63,7 +63,7 @@ struct Sidebar: View {
         for (c, brief) in [(5, false), (5, true), (4, true), (3, true)] { let p = make(c, brief); if p.wide <= room - 190 { return p } }; return make(2, true)
     }
     private var here: Int { b.place == .settings ? 3 : b.place == .history ? 2 : b.searching ? 0 : 1 }
-    private var open: [Visit] { var seen = Set<String>(); return d.visits.filter { !$0.done && seen.insert($0.title.id).inserted } }
+    private var open: [Visit] { var seen = Set<String>(); return d.visits.filter { v in v.episode == nil ? seen.insert(v.title.id).inserted && !v.done : !v.done && seen.insert(v.title.id).inserted } }   // a film you finished doesn't come back because you once left it halfway
     private static func spring(_ r: Double, _ d: Double, _ wait: Double = 0) -> Animation? { Motion.calm ? nil : .spring(response: r, dampingFraction: d).delay(wait) }
     var body: some View {
         let side = b.strip, here = here, kind = b.rows.isEmpty ? 0 : b.kind(b.row), p = Self.plan(b.rows.map(\.id), kind, size.width, typing: b.searching && here == 0), w = side ? Self.wide : p.wide, h = side ? size.height : Self.bar, shape = RoundedRectangle(cornerRadius: side ? 0 : 20, style: .continuous)
@@ -121,13 +121,6 @@ struct Rest: View {
             .onHover { h in withAnimation(Motion.reach) { hand.on = h } }
             .contextMenu { Button("Continue") { play(v.at) }; Button("Play from the Beginning") { play(0) }; Button("Remove from History") { remove() } }.accessibilityLabel("\(v.title.name), \(v.headline)").accessibilityAction(named: "Continue") { play(v.at) }.task(id: v.title.background) { await box.load(v.title.background, 220, clear: false) }
     }
-}
-
-/// A film as a line: filled up to where you left, and bright where it ran.
-struct Line: View {
-    let v: Visit, wide: CGFloat, bright: Bool
-    var body: some View { ZStack(alignment: .leading) { Capsule().fill(.white.opacity(0.22)); Capsule().fill(.white.opacity(0.36)).frame(width: max(4, wide * v.share))
-        ForEach(Array(v.joined.enumerated()), id: \.offset) { _, p in let a = v.long > 0 ? p.lowerBound / v.long : 0, b = v.long > 0 ? min(1, p.upperBound / v.long) : 0; Capsule().fill(.white.opacity(bright ? 1 : 0.7)).frame(width: max(4, wide * (b - a))).offset(x: wide * a) } }.frame(width: wide, height: 4) }
 }
 
 /// Back, beside the window's own buttons, and a little shade so that everything up there can be read on bright pictures.

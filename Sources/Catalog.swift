@@ -233,6 +233,7 @@ final class Browser: ObservableObject {
     /// The wall moves with the fingers along one axis, then glides to the nearest film.
     @MainActor func scroll(_ e: NSEvent) -> Bool {
         guard open == nil, place == .home, !searching, !rows.isEmpty else { return false }
+        if place == .history, open == nil { return Past.hand.scroll(e) }
         if e.phase.isEmpty, e.momentumPhase.isEmpty {   // a mouse wheel turns in steps
             let d = abs(e.scrollingDeltaX) > abs(e.scrollingDeltaY) ? (e.scrollingDeltaX, 0.0) : (0.0, e.scrollingDeltaY); guard abs(d.0) + abs(d.1) > 0.3, -notch.timeIntervalSinceNow > 0.22 else { return true }; notch = Date(); move(d.0 == 0 ? 0 : d.0 < 0 ? 1 : -1, d.1 == 0 ? 0 : d.1 < 0 ? 1 : -1); return true }
         if !e.momentumPhase.isEmpty { return true }

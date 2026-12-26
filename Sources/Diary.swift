@@ -26,7 +26,6 @@ final class Diary: ObservableObject {
     static let shared = Diary()
     @Published private(set) var visits: [Visit] = [] { didSet { let c = Calendar.current; days = Dictionary(grouping: visits) { c.startOfDay(for: $0.ended) }.map { Day(id: $0.key, visits: $0.value) }.sorted { $0.id > $1.id } } }   // newest first
     @Published private(set) var days: [Day] = []
-    @Published var asking = false   // really clear everything?
     private var now: Visit?, who: (title: Title, episode: Episode?)?, written = Date.distantPast; private weak var kept: CGImage?
     private static let test = ProcessInfo.processInfo.environment["TEST_HISTORY"], off = test == nil && ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil
     private static let room = test.map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/AtmosCinema/history")
@@ -79,56 +78,5 @@ final class Diary: ObservableObject {
     func next(_ t: Title, in all: [Episode]) -> Episode? {
         guard let v = visits.first(where: { $0.title.id == t.id && $0.episode != nil }), let i = all.firstIndex(where: { $0.id == v.episode?.id }) else { return nil }
         guard v.done else { return all[i] }; return all.indices.contains(i + 1) && !all[i + 1].upcoming && all[i + 1].season != 0 ? all[i + 1] : all[i]
-    }
-}
-
-/// History as one big picture and a plain list. The film under the pointer is the one in focus behind it. Every line is a whole film: bright where it ran, and it ends where you left.
-struct Past: View {
-    @ObservedObject var d: Diary; let size: CGSize, side: CGFloat, play: (Visit, Double) -> Void, show: (Title) -> Void; @StateObject private var f = Focus(); @ObservedObject private var hand = Past.hand
-    final class Which: ObservableObject { @Published var id: UUID? }; static let hand = Which()
-    private var now: Visit? { d.visits.first { $0.id == hand.id } ?? d.visits.first }
-    var body: some View {
-        let page = size.width - side - 2 * Flow.side, wide = min(450, page), pic = CGSize(width: max(700, (size.width - side) * 0.86), height: max(700, (size.width - side) * 0.86) * 9 / 16)
-        ZStack(alignment: .topLeading) {
-            Color.black
-            if let s = f.shot { Image(decorative: s.picture, scale: 2).resizable().scaledToFill().frame(width: pic.width, height: pic.height).clipped().blur(radius: f.near ? 0 : 44, opaque: true)
-                .mask { LinearGradient(stops: [.init(color: .clear, location: 0.16), .init(color: .black, location: 0.86)], startPoint: .leading, endPoint: .trailing).mask { LinearGradient(stops: [.init(color: .black, location: 0.5), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom) } }
-                .offset(x: size.width - pic.width).allowsHitTesting(false).accessibilityHidden(true) }
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    if d.visits.isEmpty { Text("Films you play appear here, with the exact place you stopped.").font(.system(size: 15)).foregroundStyle(.white.opacity(0.7)).padding(.top, 8) }
-                    ForEach(d.days) { day in
-                        HStack(alignment: .firstTextBaseline, spacing: 10) { Text(day.name).font(.system(size: 15, weight: .semibold)); Text(Self.words(day.seen)).font(.system(size: 15, weight: .medium)).foregroundStyle(.white.opacity(0.6)) }.frame(height: day.id == d.days.first?.id ? 24 : 62, alignment: .bottomLeading).padding(.bottom, 4).accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
-                        ForEach(day.visits) { v in Sitting(v: v, wide: wide, on: now?.id == v.id, play: { v.done ? show(v.title) : play(v, v.at) })
-                            .onHover { if $0 { withAnimation(Motion.reach) { hand.id = v.id } } }
-                            .contextMenu {
-                                if !v.done { Button("Continue at \(clock(v.at))") { play(v, v.at) } }
-                                Button("Play from the Beginning") { play(v, 0) }; Button(v.title.type == "series" ? "Show Series" : "Show Film") { show(v.title) }; Divider(); Button("Remove from History") { d.remove(v) } }
-                            .transition(.offset(x: -size.width)) }
-                    }
-                    if !d.visits.isEmpty { Button("Clear History…") { d.asking = true }.buttonStyle(.plain).font(.system(size: 14, weight: .medium)).foregroundStyle(.white.opacity(0.6)).padding(.top, 34) }
-                }.padding(.leading, side + Flow.side).padding(.trailing, Flow.side).frame(maxWidth: .infinity, alignment: .leading)
-            }.contentMargins(.top, max(64, size.height * 0.15 - 12), for: .scrollContent).contentMargins(.bottom, 40, for: .scrollContent)
-        }.frame(width: size.width, height: size.height).clipped()
-            .onChange(of: now?.id, initial: true) { a, b in f.look(now.map { [$0.title.background, Diary.scene($0)] } ?? [], px: 1600, after: a == b ? 0 : 90) }
-            .confirmationDialog("Clear your whole history?", isPresented: $d.asking) { Button("Clear History", role: .destructive) { d.clear() } } message: { Text("Every film, place and time is removed from this Mac. This can't be undone.") }
-    }
-    static func words(_ s: Double) -> String { let m = Int((s / 60).rounded()); return m < 1 ? "less than a minute" : m < 60 ? "\(m) min" : m % 60 == 0 ? "\(m / 60) h" : "\(m / 60) h \(m % 60) min" }
-}
-
-/// One sitting: what, when, and the film as a line. The one in hand stands nearer than the others.
-struct Sitting: View {
-    let v: Visit, wide: CGFloat, on: Bool, play: () -> Void
-    var body: some View {
-        Button(action: play) {
-            VStack(alignment: .leading, spacing: 0) {
-                HStack(alignment: .firstTextBaseline, spacing: 12) { Text(v.headline).font(.system(size: 22, weight: .bold)).lineLimit(1); Spacer(minLength: 12); Text(v.ended.formatted(date: .omitted, time: .shortened)).font(.system(size: 15, weight: .medium)).monospacedDigit().foregroundStyle(.white.opacity(0.75)).fixedSize() }
-                if v.episode != nil { Text(v.small).font(.system(size: 14, weight: .medium)).foregroundStyle(.white.opacity(0.75)).lineLimit(1).padding(.top, 1) }
-                Line(v: v, wide: wide, bright: on).padding(.top, 11)
-                HStack(spacing: 8) { if !v.done { Image(systemName: "play.fill").font(.system(size: 12)) }; Text(v.done ? "Watched" : "Continue at \(clock(v.at))"); if !v.done { Text("\(Past.words(v.long - v.at)) left").foregroundStyle(.white.opacity(0.7)) }; Spacer(minLength: 0) }.font(.system(size: 14, weight: .semibold)).monospacedDigit()
-                    .frame(height: 20, alignment: .bottom).padding(.top, 8).frame(height: on ? 30 : 0, alignment: .top).clipped()   // the line in hand makes room for what you can do with it
-            }.shadow(color: .black.opacity(0.45), radius: 7).padding(.vertical, 13).frame(width: wide, alignment: .leading).contentShape(Rectangle()).scaleEffect(on ? 1 : 0.9, anchor: .leading).opacity(on ? 1 : 0.72)
-        }.buttonStyle(Press(deep: 0.985))
-            .accessibilityLabel("\(v.headline), \(v.small.isEmpty ? "" : v.small + ", ")\(v.done ? "watched" : "stopped at \(clock(v.at))"), \(v.ended.formatted(date: .abbreviated, time: .shortened))")
     }
 }
