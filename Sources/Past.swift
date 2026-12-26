@@ -132,7 +132,7 @@ struct Moment: View {
     var body: some View {
         ZStack(alignment: .bottom) {
             Color(white: 0.16)
-            if let i = box.image ?? art.image { Image(decorative: i, scale: 2).resizable().interpolation(.high).scaledToFill().frame(width: full, height: high).clipped() }
+            if let i = box.image ?? art.image { Image(decorative: i, scale: 2).resizable().scaledToFill().frame(width: full, height: high).clipped() }
             Color.black.opacity(on ? 0 : 0.28)
             LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom).frame(height: 60).offset(y: on ? 0 : 60)
             ZStack(alignment: .leading) { Capsule().fill(.white.opacity(0.35)); Capsule().fill(.white).frame(width: max(4, (full - 28) * (s.v.done ? 1 : s.v.share))) }.frame(width: full - 28, height: 4).padding(.bottom, 14).offset(y: on ? 0 : 30)   // how far into the film that was
@@ -154,7 +154,8 @@ final class Print: ObservableObject {
         let l = (0..<w * h).map { 0.3 * Double(px[$0 * 4]) + 0.59 * Double(px[$0 * 4 + 1]) + 0.11 * Double(px[$0 * 4 + 2]) }, lit = { (y: Int) in l[(y * w)..<((y + 1) * w)].max()! > 9 }
         guard let a = (0..<h).first(where: lit), let b = (0..<h).last(where: lit), b - a > h / 3 else { return nil }; let sorted = l[(a * w)..<((b + 1) * w)].sorted(), high = sorted[sorted.count * 97 / 100]; guard high > 14 else { return nil }
         let bar = min(a, h - 1 - b), y = bar > 2 ? CGFloat(bar + 1) / CGFloat(h) * CGFloat(i.height) : 0, cut = i.cropping(to: CGRect(x: 0, y: y, width: CGFloat(i.width), height: CGFloat(i.height) - 2 * y)) ?? i   // bars come in pairs
-        guard high < 120 else { return cut }; let e = CIFilter.gammaAdjust(); e.inputImage = CIImage(cgImage: cut); e.power = Float(max(0.5, log(120.0 / 255) / log(high / 255))); return e.outputImage.flatMap { kit.createCGImage($0, from: $0.extent) } ?? cut
+        func flat(_ i: CGImage) -> CGImage { guard let c = CGContext(data: nil, width: i.width, height: i.height, bitsPerComponent: 8, bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGImageAlphaInfo.noneSkipFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue) else { return i }; c.draw(i, in: CGRect(x: 0, y: 0, width: i.width, height: i.height)); return c.makeImage() ?? i }   // as the screen wants it, so the strip moves evenly
+        guard high < 120 else { return flat(cut) }; let e = CIFilter.gammaAdjust(); e.inputImage = CIImage(cgImage: cut); e.power = Float(max(0.5, log(120.0 / 255) / log(high / 255))); return flat(e.outputImage.flatMap { kit.createCGImage($0, from: $0.extent) } ?? cut)
     }
 }
 
