@@ -80,8 +80,8 @@ Use generated clips and freely available Atmos and HDR demo clips.
 - Hover preview of torrents shows vertical bars filling up (a thin line felt dead).
 - Formats: one line of matching letters beside the title, Dolby symbol drawn as a shape. They show only what is really used.
 - Settings: HDR on/off (Apple tone-maps to standard), Atmos and surround or stereo, spoken language, subtitles.
-- In the player, Sound and Picture has Atmos or stereo and HDR switches that change the film as it plays.
-- The formats are the button for Sound and Picture, on the right with the other controls. The title stands alone.
+- In the player, HDR is switched on its own label, the voice track is chosen beside the subtitles (speech bubble), and the Atmos label opens the sound stage.
+- The formats stand on the right with the other controls; what you get is also where you change it. The title stands alone.
 - Loading has no bar. The words rise letter by letter and fill with light as the film loads; numbers roll.
 - The version you choose is the one that plays. It is never swapped automatically; if it does not start, another is offered by name.
 - Series: no menus. A season lies across the page as slices, one per episode; the one under the pointer unfolds. Seasons slide sideways. Old menu kept in Ideas/episodes-1-menu.
@@ -127,3 +127,9 @@ Use generated clips and freely available Atmos and HDR demo clips.
 - After reopening, `follow` must come after `open`: opening clears what belonged to the film before. The other way round there is no next episode and no Skip.
 - The new place's own sound under the blur is only a breath until the new picture begins to show, and swells with it.
 - The next episode is only got ready while this one has two minutes in reserve, and it gives the line back as soon as fewer than 45 seconds are left.
+- **Sound stage** (`Room.swift`, `Stage.swift`): Dolby Atmos placed by Apple is the default. Ours (Cinema, Close, Hall, Dialogue, or moved by hand: Yours) takes the same 12 channels, adds a room, closeness and clear voices, and lets Apple's player do ears and head tracking. A streaming film doesn't give out its channels, so its sound runs a second time in step beside it (measured 0.0 ms apart), unheard while Apple's is chosen. That costs about a tenth of one core more, and makes changing instant and listening while paused possible.
+- It never gives up on a film because too little has arrived yet: it tries again, and the panel says so while Apple's sound is still what you hear. Its player wants only 2 s in reserve (`preferredForwardBufferDuration`), otherwise it doesn't start on a slow line.
+- **Listening to one sound** (`Room.alone`): paused, pointing at a sound plays up to its last 10 s from its place; the ring is its waveform and burns down. The stage feels the pointer itself (`Halo.Pane`), SwiftUI's hover let go too early.
+- **The stage's picture** (`Halo.swift`): one Metal shader, built ahead of time so that opening the panel never waits for it.
+- **Panels** (`Popout`, `Drop`): a drop of glass lifts off the button and widens into the panel. Only the glass changes shape; what is on it comes into focus.
+- The blur at both ends of a change is slow: about 2.5 s out of focus and 4 s back.

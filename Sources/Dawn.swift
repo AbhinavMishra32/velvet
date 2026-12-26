@@ -60,15 +60,15 @@ final class Sky {
         var aim: Float = 0, pace: Float; let gentle = !hop && haste == 1   // inside a film: you see it leave focus and find it again, only the deep blur between is quick
         func change(_ t: Float) { if ring.x > (hop ? 0.3 : 0.72) || come > 0 { come = min(1, come + dt / t) } }
         // The blur walks from the background towards you at one steady speed, slow enough to follow with the eye: 2.5 s for the whole way while the film loads, half of that once the new scene is there. Only when the nearest thing is reached does it go on into the deep blur
-        func walk(_ ready: Bool, _ end: Float) -> Float { let k = min(1, lead / 0.5), s = k * k * (3 - 2 * k); lead += dt * (ready ? 0.33 * (gentle ? 0.45 + 0.55 * s : 1) : lead < 0.5 ? 0.20 : max(0, 0.8 - lead) * 0.667); return ready && lead >= 0.5 ? end : lead }
+        func walk(_ ready: Bool, _ end: Float) -> Float { let k = min(1, lead / 0.5), s = k * k * (3 - 2 * k); lead += dt * (ready ? (gentle ? 0.075 + 0.255 * s : 0.33) : lead < 0.5 ? 0.20 : max(0, 0.8 - lead) * 0.667); return ready && lead >= 0.5 ? end : lead }
         if on { fall = nil
             if let to, hop || come > 0 || to.exact || waited > 2.4 { change(hop ? 0.2 : 1.6); aim = hop ? 0.55 : walk(true, come < 1 ? 1 : 0.8); pace = hop ? 0.45 : lead < 0.5 ? 0.42 : 1.55 }
             else { aim = hop ? 0.4 : walk(false, 0); pace = 0.42 }   // the old scene plays on while its background, then all of it, slowly goes out of focus
         } else {
             let s = Float(now.timeIntervalSince(left)), back = come > (hop ? 0.55 : 0.50) && to?.exact == true && !slow; if to != nil { change(hop ? 0.16 : 1.6) }
             aim = back ? 0 : hop ? 0.55 : walk(true, 1); pace = back ? (hop ? 0.7 : 2.3) : hop ? 0.4 : lead < 0.5 ? 0.42 : 1.55
-            if back, gentle { let f = fall ?? goal.x, q = min(1, max(0, (f - 0.40) / 0.35)); fall = max(0, f - dt * (0.9 * q + (1 - q) * max(0.06, f))); aim = fall!; pace = 0.6 } else { fall = nil }   // it walks back too: a spring alone would coast through the sharp part
-            let lost = to?.exact != true && s > (hop ? 0.18 : 1.2);            if film && (lost || settled || s > (hop ? 2 : 10)) || s > 11 { dawn.pull(1.06, hop ? 0.2 : 0.3, 1, dt); if dawn.x >= 1, clear || s > 12 { over = true } }
+            if back, gentle { let f = fall ?? goal.x, q = min(1, max(0, (f - 0.40) / 0.35)); fall = max(0, f - dt * (0.9 * q + (1 - q) * 0.60 * max(0.035, f))); aim = fall!; pace = 0.6 } else { fall = nil }   // it walks back too: a spring alone would coast through the sharp part
+            let lost = to?.exact != true && s > (hop ? 0.18 : 1.2);            if film && (lost || settled || s > (hop ? 2 : 13)) || s > 14 { dawn.pull(1.06, hop ? 0.2 : 0.3, 1, dt); if dawn.x >= 1, clear || s > 15 { over = true } }
         }
         // Slow the lens through the subject, leaving the deep blend on its own clock.
         if !hop, fall == nil, aim == 0 || lead >= 0.5 {

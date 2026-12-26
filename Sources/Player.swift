@@ -70,7 +70,7 @@ final class PlayerModel: ObservableObject {
     var roomy: Bool { direct ? sound != "Stereo" && sound != "Mono" : (audios.first { $0.id == audio }.map { $0.atmos || $0.channels > 2 } ?? false) }
     var bright: Bool { picture.contains("HDR") || picture.contains("HLG") || picture.contains("Dolby Vision") }
     /// Atmos or stereo, for the film that is playing. macOS changes over within a fifth of a second while the picture keeps running.
-    @MainActor func space(stereo: Bool) { Taste.store.set(stereo ? "stereo" : "full", forKey: "space"); player.currentItem?.allowedAudioSpatializationFormats = stereo ? [] : .monoStereoAndMultichannel }
+    @MainActor func space(_ kind: String) { let stereo = kind == "stereo"; Taste.store.set(kind, forKey: "space"); Room.shared.follow(self); player.currentItem?.allowedAudioSpatializationFormats = stereo ? [] : .monoStereoAndMultichannel }
     @MainActor func read(_ t: Track?, remember: Bool = true) {
         fetch?.cancel(); captions.clear(); captions.shift = 0; problem = ""; text = t?.id; if remember { UserDefaults.standard.set(t?.lang ?? "", forKey: "textLanguage") }
         if direct, let g = groups[.legible] { player.currentItem?.select(t.flatMap { $0.link == nil && $0.index < g.options.count ? g.options[$0.index] : nil }, in: g) }
@@ -395,7 +395,7 @@ final class PlayerModel: ObservableObject {
     /// Tests ask which moment of the film is really decoded and up for display.
     private var probe: (AVPlayerItem, AVPlayerItemVideoOutput)?, probed = -1.0
     var shownAt: Double { guard let i = player.currentItem else { return -1 }; if probe?.0 !== i { let o = AVPlayerItemVideoOutput(pixelBufferAttributes: nil); i.add(o); probe = (i, o) }; var at = CMTime.invalid; if let o = probe?.1, o.copyPixelBuffer(forItemTime: CMTime(seconds: clock, preferredTimescale: 60000), itemTimeForDisplay: &at) != nil, at.isNumeric { probed = at.seconds }; return probed }
-    private var turn = 0, aimedAt: Double?, base: (AVPlayerItem, CMTimebase)?
+    private(set) var turn = 0; private var aimedAt: Double?, base: (AVPlayerItem, CMTimebase)?
     /// The film's clock, read without waiting. Asking the player itself can take up to half a second while it changes speed or place, and the screen would stand still for as long.
     var clock: Double { if let i = player.currentItem { if base?.0 !== i { base = i.timebase.map { (i, $0) } }; if let b = base { return CMTimebaseGetTime(b.1).seconds } }; return player.currentTime().seconds }
     var wide: Bool { picture.contains("HDR") || picture.contains("Dolby Vision") || picture.contains("HLG") }
@@ -423,7 +423,9 @@ final class PlayerModel: ObservableObject {
     // MARK: speed and sound that move with the picture
     private var handed = false   // the new scene is entirely the second player's job by now
     private var wind: Tape.Deck?   // the new scene's sound, waiting for its picture
-    private lazy var fader = Fader(player); private var gone: Fader?, voice: Task<Void, Never>?, resting: Task<Void, Never>?
+    /// The film simply runs: nothing is on its way anywhere.
+    @MainActor var steady: Bool { ready && !leaving && !homing && error == nil && !seeking && !nipping && !swapping && !reopening && crossing == nil && resting == nil && !show.on && player.timeControlStatus == .playing && player.rate == 1 }
+    private(set) lazy var fader = Fader(player); private var gone: Fader?, voice: Task<Void, Never>?, resting: Task<Void, Never>?
     /// Only the volume moves, the film's sound itself is never touched.
     @MainActor var heard: Float { fader.heard }
     @MainActor private func hush(_ t: Double) { ramp(to: 0, t) }
@@ -452,7 +454,7 @@ final class PlayerModel: ObservableObject {
     /// macOS can build its sound path anew while a film loads. So once the film runs, the volume is said again, by a difference nobody hears.
     @MainActor private func assure(_ mine: Int, after t: Double) { Task { @MainActor [weak self] in for k in 0..<3 { try? await Task.sleep(for: .seconds(k == 0 ? t + 0.3 : 1.5)); guard let self, self.turn == mine, !self.leaving, !self.nipping, self.resting == nil, self.voice == nil else { return }; self.fader.again() } } }
     /// The first sound of a film rises too.
-    @MainActor private func enter() { recalled(); if engine != nil { Tape.shared.warm() }; fader.set(0); swell(turn, soft: false, over: 1.4) }
+    @MainActor private func enter() { recalled(); Room.shared.follow(self); Task.detached(priority: .utility) { _ = Halo.pipe }; if engine != nil { Tape.shared.warm() }; fader.set(0); swell(turn, soft: false, over: 1.4) }
     @MainActor func toggle() { guard !leaving else { return }
         if nipping { resume.toggle(); playing = resume; if resume { start(at: target ?? time, on: true) } else { relay?.freeze(); target = relay?.now(); player.pause(); Tape.shared.hand(deck, over: 0.12) }; return }
         if seeking { resume.toggle(); playing = resume; if !resume { player.pause(); Tape.shared.free(0.25) }; return }
@@ -481,7 +483,7 @@ final class PlayerModel: ObservableObject {
     private func handy(_ t: Double) -> Double { guard let m = engine?.media.marks, m.count > 1 else { return t }; let k = m[Reel.near(m, t)].0; guard let b = m.last(where: { $0.0 <= t + 0.01 })?.0, t - b > 0.6, abs(k - t) <= 1 else { return t }; return k }
     @MainActor private func start(at want: Double, on: Bool) {
         guard let item = player.currentItem else { return }; let t = handy(want), again = nipping, j = Date(); began = j; turn += 1; let mine = turn; aimedAt = t; target = want
-        if !again { resting?.cancel(); resting = nil; voice?.cancel(); voice = nil; Tape.shared.drop(wind); wind = nil; gone?.glide(to: 0, over: 0.05); if on { fader.glide(to: 0, over: 0.03) }; if reopening { reopening = false } }
+        if !again { MainActor.assumeIsolated { Room.shared.part() }; resting?.cancel(); resting = nil; voice?.cancel(); voice = nil; Tape.shared.drop(wind); wind = nil; gone?.glide(to: 0, over: 0.05); if on { fader.glide(to: 0, over: 0.03) }; if reopening { reopening = false } }
         let face = Self.timed("face") { relay?.frame() ?? net.at(item)?.copyPixelBuffer(forItemTime: CMTime(seconds: clock, preferredTimescale: 60000), itemTimeForDisplay: nil).map { Dolby.picture($0) } }, here = clock
         relay?.stop(); Tape.shared.hand(deck, over: 0.04); let r = Relay(t, runs: on); relay = r; net.relay = r; net.joined = false; net.hop = true; net.ahead = nil; nipping = true; captions.show(at: t)
         if let face { net.left = Self.timed("quick") { Lamp.shared.quick(face) } } else if !again { net.left = nil; once(here, item) { [weak self] i in if let self, self.turn == mine, self.net.ahead == nil { self.net.left = Lamp.shared.quick(i) } } }   // no picture at hand because nobody looked at the controls: it comes out of memory too
@@ -543,7 +545,7 @@ final class PlayerModel: ObservableObject {
         let was = nipping ? relay?.now() : nil, now = was ?? clock, here = Self.timed("loaded") { loaded(t) }, hop = abs(t - now) <= 20, busy = seeking || nipping; MainActor.assumeIsolated { unnip(keep: true) }; aimedAt = t; turn += 1; let mine = turn; Swell.shared.end()
         if !direct, !here { if let s = stream { MainActor.assumeIsolated { Self.timed("jump") { s.jump(net.byte(t, s.status.size)) } } }; engine?.jump(to: t) }   // what is loaded stays loaded, and nothing on its way is thrown out
         handed = false; seeking = true; MainActor.assumeIsolated { if net.recall { net.recall = false }; if reopening { reopening = false } }; if player.timeControlStatus != .paused { resume = true }
-        MainActor.assumeIsolated { resting?.cancel(); resting = nil; drop(); if !busy { net.running = true; net.way = t < now ? -1 : 1 }; let other = here ? nil : twin(near: now), drift = resume && net.running && (other != nil || !hop), gap = busy && fader.silent || !resume ? 0 : here ? 0.09 : 0.12
+        MainActor.assumeIsolated { Room.shared.part(); resting?.cancel(); resting = nil; drop(); if !busy { net.running = true; net.way = t < now ? -1 : 1 }; let other = here ? nil : twin(near: now), drift = resume && net.running && (other != nil || !hop), gap = busy && fader.silent || !resume ? 0 : here ? 0.09 : 0.12
             travel(to: t, mine, here: here && hop, hop: hop); gone?.glide(to: 0, over: 0.15); if drift { voice?.cancel(); voice = nil; if hop { fader.glide(to: 0, over: 0.5) } else { fader.sink(over: other == nil ? 0.6 : 1.25); if !busy, let e = engine, let tb = player.currentItem?.timebase { let f = fader; Tape.shared.leave(e, at: now, { CMTimebaseGetTime(tb).seconds }) { f.glide(to: 0, over: 0.07) } } } } else if !busy || net.running { hush(gap) }
             Tape.shared.drop(wind); wind = nil; if !hop, resume, let e = engine, let i = other ?? player.currentItem { wind = Tape.shared.arrive(e, at: t) { i.timebase.map { CMTimebaseGetTime($0).seconds } ?? t } }; if let other { send(other, to: t, mine, hop: hop) }; if !hop, resume { sing(mine, from: now, to: t, back: t < now) }
             // Fetching has already begun. Meanwhile the old scene comes to rest on a frame, instead of being cut off. From there the parallax carries the movement on
@@ -656,7 +658,7 @@ extension PlayerModel {
     @MainActor private func size(_ i: AVPlayerItem?, _ e: Engine?) -> CGSize { e.map { CGSize(width: $0.media.width, height: $0.media.height) } ?? i?.presentationSize ?? .zero }
     /// Behind the blur the new episode becomes the film. Everything that belonged to the old one goes with it.
     @MainActor private func take(_ a: Ahead, _ i: AVPlayerItem, _ o: AVPlayerItemVideoOutput, _ mine: Int, _ taken: () -> Void) {
-        let old = fader, e0 = engine, s0 = stream, same = size(player.currentItem, engine) == size(i, a.engine), crop0 = crop, aspect0 = net.aspect
+        Room.shared.part(); let old = fader, e0 = engine, s0 = stream, same = size(player.currentItem, engine) == size(i, a.engine), crop0 = crop, aspect0 = net.aspect
         a.take(); net.running = false; detach(); load?.cancel(); meter?.cancel(); fetch?.cancel(); captions.clear(); captions.shift = 0; next = nil; soon = nil; Diary.shared.end()
         audios = []; texts = []; found = []; audio = nil; text = nil; looking = false; problem = ""; asked = false; groups = [:]; glass = nil; objects = 0; loaded = 1; progress = ""; detail = ""
         a.q.isMuted = player.isMuted; player = a.q; base = nil; engine = a.engine; stream = a.stream; cellar = a.kept; direct = a.engine == nil; pure = a.pure; far = a.stream == nil && (a.last?.url?.hasPrefix("http") ?? false); duration = a.long; time = a.at; begin = a.at; net.track = []; net.cells = []; net.next = []; net.seen = []; net.still = nil; net.stream = stream; net.marks = a.media?.marks ?? []; net.duration = duration
@@ -715,8 +717,11 @@ struct PlayerView: View {
                 HStack(alignment: .bottom, spacing: 20) {   // left: what is playing, and how. Right: what you can change
                     VStack(alignment: .leading, spacing: 0) { if !model.small.isEmpty { Text(model.small).font(.system(size: 15, weight: .semibold)).foregroundStyle(.white.opacity(0.75)).lineLimit(1) }; Text(model.title).font(.system(size: 30, weight: .bold)).lineLimit(1).minimumScaleFactor(0.6).frame(height: 40) }.shadow(color: .black.opacity(0.4), radius: 10).modifier(Rise(on: up, order: 0, far: 134)); Spacer(minLength: 20)
                     if model.ready { HStack(spacing: 14) {
-                        Button { model.show(.audio) } label: { Group { if Formats.proud(model.picture.split(separator: "|").map(String.init) + [model.sound]).isEmpty { Image(systemName: "waveform").font(.system(size: 20, weight: .semibold)) } else { Formats(labels: model.picture.split(separator: "|").map(String.init) + [model.sound], height: 20) } }.opacity(model.show.on ? 0 : model.tray == .none || model.tray == .audio ? 1 : 0.45).frame(minWidth: 34).frame(height: 34).contentShape(Rectangle()) }.buttonStyle(Press()).help(model.bright ? "Sound and picture" : "Sound").accessibilityLabel(model.bright ? "Sound and picture" : "Sound").padding(.trailing, 4)   // what you get is also where you change it
-                        if model.stream != nil { choice("arrow.down.circle", "Download", .net) }; choice("captions.bubble", "Subtitles", .text); if model.series { Color.clear.frame(width: 34, height: 34) }   // the episodes' button stands here, see `Door`
+                        let facts = model.picture.split(separator: "|").map(String.init), light = facts.first { Formats.light.contains($0) }
+                        Group { if facts.contains("4K") { Formats(labels: ["4K"], height: 20) }; if let light { Bright(name: light) }
+                            if model.roomy { Button { model.show(.audio) } label: { Group { if model.sound.contains("Atmos"), !Taste.stereo { Formats(labels: [model.sound], height: 20) } else { Image(systemName: "hifispeaker.2.fill").font(.system(size: 17, weight: .semibold)) } }.frame(minWidth: 34).frame(height: 34).contentShape(Rectangle()) }.buttonStyle(Press()).help("Sound").accessibilityLabel("Sound") } }
+                            .opacity(model.show.on ? 0 : model.tray == .none || model.tray == .audio ? 1 : 0.45).padding(.trailing, 4)   // what you get is also where you change it
+                        if model.stream != nil { choice("arrow.down.circle", "Download", .net) }; choice("captions.bubble", "Audio and Subtitles", .text); if model.series { Color.clear.frame(width: 34, height: 34) }   // the episodes' button stands here, see `Door`
                     }.shadow(color: .black.opacity(0.4), radius: 8).overlay(alignment: .leading) { let on = model.past != nil   // the way back always has the same place, whatever the title
                         Button { model.goBack() } label: { HStack(spacing: 7) { Image(systemName: "arrow.uturn.backward").font(.system(size: 12, weight: .bold)); Text(clock(model.pastFace)).font(.system(size: 14, weight: .semibold)).monospacedDigit() }.padding(.horizontal, 16).frame(height: 34).contentShape(Capsule()) }
                             .buttonStyle(Press()).modifier(Smoke(shape: Capsule())).fixedSize().scaleEffect(on ? 1 : 0.001, anchor: UnitPoint(x: 0.5, y: 1.4)).alignmentGuide(.leading) { $0.width + 18 }.allowsHitTesting(on).help("Back to where you were").accessibilityHidden(!on) }.modifier(Rise(on: up, order: 1, far: 134)) }
@@ -733,8 +738,8 @@ struct PlayerView: View {
             Refill(c: model.cushion, b: model.better)
             Offers(o: model.onward, free: model.tray == .none, up: shown) { model.onward.accept() }
             if model.tray != .none { Color.clear.contentShape(Rectangle()).onTapGesture { model.show(.none) } }   // click anywhere else to close
-            GeometryReader { g in let rows = model.trayFace == .audio ? model.audios.count : model.texts.count + model.found.count + 2, tall = min(g.size.height - 220, 480, model.trayFace == .audio ? 66 + CGFloat(max(rows, model.roomy ? 0 : 1)) * 61 + (model.roomy ? 48 : 0) + (model.bright ? 58 : 0) : 74 + CGFloat(rows) * 58)
-                Popout(open: model.tray != .none && model.tray != .episodes, anchor: UnitPoint(x: (model.trayFace == .net ? 0.82 : model.trayFace == .audio ? (model.stream == nil ? 0.66 : 0.53) : 0.953) - (model.series ? 0.133 : 0), y: 1)) { if model.trayFace == .net { NetPanel(net: model.net) } else { TrackList(model: model, c: model.captions, kind: model.trayFace) } }.frame(width: 360, height: model.trayFace == .net ? 218 : tall).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(.trailing, 32).padding(.bottom, 126) }
+            GeometryReader { g in let big = model.sound.contains("Atmos") && model.trayFace == .audio && model.roomy, stage = min(340, max(210, g.size.height - 176 - 130)), rows = model.audios.count + model.texts.count + model.found.count + 2, tall = min(g.size.height - (big ? 176 : 220), 480, model.trayFace == .audio ? big ? stage + 130 : 122 : 74 + 64 + CGFloat(rows) * 58)
+                Popout(open: model.tray != .none && model.tray != .episodes, right: 360 * (1 - ((model.trayFace == .net ? 0.82 : model.trayFace == .audio ? (model.stream == nil ? 0.66 : 0.53) : 0.953) - (model.series ? 0.133 : 0)))) { if model.trayFace == .net { NetPanel(net: model.net) } else { TrackList(model: model, c: model.captions, kind: model.trayFace, stage: stage) } }.frame(width: big ? 460 : 360, height: model.trayFace == .net ? 218 : tall).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(.trailing, 32).padding(.bottom, 126) }
             Episodes(model); if model.series, model.ready { Door(model: model, shown: shown) }
             Button(action: back) { Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold)).shadow(color: .black.opacity(0.35), radius: 4).frame(width: 40, height: 40).contentShape(Circle()) }.buttonStyle(.plain).modifier(Smoke(shape: Circle())).help("Back (Esc)")
                 .padding(.leading, 92).padding(.top, 8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).offset(y: shown ? 0 : -80).animation(Motion.rise(shown, 1), value: shown)
@@ -786,6 +791,7 @@ enum Taste {
     static let store = ProcessInfo.processInfo.environment["SNAPSHOTS"] == nil ? UserDefaults.standard : UserDefaults(suiteName: "local.atmoscinema.test")!   // tests never touch your settings
     static var hdr: Bool { store.string(forKey: "range") != "standard" }
     static var stereo: Bool { store.string(forKey: "space") == "stereo" }
+    static var place: Place { get { store.data(forKey: "stage").flatMap { try? JSONDecoder().decode(Place.self, from: $0) } ?? .cinema } set { store.set(try? JSONEncoder().encode(newValue), forKey: "stage") } }
 }
 
 /// Dolby's symbol, drawn so it stays sharp at any size.
@@ -816,16 +822,21 @@ private struct SpecsKey: EnvironmentKey { static let defaultValue: [String] = []
 private struct SceneKey: EnvironmentKey { static let defaultValue: CGImage? = nil }
 extension EnvironmentValues { var specs: [String] { get { self[SpecsKey.self] } set { self[SpecsKey.self] = newValue } }; var scene: CGImage? { get { self[SceneKey.self] } set { self[SceneKey.self] = newValue } } }
 
+/// HDR where you read it: a click turns it off, another one on again.
+struct Bright: View { let name: String; @AppStorage("range", store: Taste.store) private var range = "hdr"; @StateObject private var h = Hover(); final class Hover: ObservableObject { @Published var on = false }
+    var body: some View { let on = range != "standard"; Button { range = on ? "standard" : "hdr" } label: { Formats(labels: [name], height: 20, all: true).opacity(on ? 1 : 0.4).padding(.horizontal, 9).frame(height: 30).background(.white.opacity(h.on ? 0.16 : 0), in: .capsule).contentShape(Capsule()) }.buttonStyle(Press()).padding(.horizontal, -9).onHover { h.on = $0 }.animation(Motion.small, value: on).animation(Motion.small, value: h.on)
+        .help(on ? "Turn \(name) off" : "Turn \(name) on").accessibilityLabel(name).accessibilityValue(on ? "On" : "Off") } }
+
 /// One line of formats, all in the same letters at the same height. Shows only what you will really see and hear.
 struct Formats: View {
-    let labels: [String]; var height: CGFloat = 24
+    let labels: [String]; var height: CGFloat = 24, all = false; static let light = ["HDR", "HDR10", "HDR10+", "HLG", "Dolby Vision"]
     /// Only names worth showing off. Stereo, surround and HD are plain facts, told inside the panels.
     static let badges: Set = ["4K", "HDR", "HDR10", "HDR10+", "HLG", "Dolby Vision", "Atmos", "Dolby Atmos"]
     static func proud(_ l: [String]) -> [String] { l.filter { badges.contains($0) && (Taste.hdr || !["HDR", "HDR10", "HDR10+", "HLG", "Dolby Vision"].contains($0)) && (!Taste.stereo || !$0.contains("Atmos")) } }
     @AppStorage("range", store: Taste.store) private var range = "hdr"; @AppStorage("space", store: Taste.store) private var space = "full"
     var body: some View {
         let light = ["HDR", "HDR10", "HDR10+", "HLG", "Dolby Vision"], full = ["Atmos", "Dolby Atmos"], size = height * 0.78
-        let all = labels.filter { Self.badges.contains($0) && (range != "standard" || !light.contains($0)) && (space != "stereo" || !full.contains($0)) }
+        let all = labels.filter { all || Self.badges.contains($0) && (range != "standard" || !light.contains($0)) && (space != "stereo" || !full.contains($0)) }
         let dolby = all.filter { full.contains($0) || $0 == "Dolby Vision" }, plain = all.filter { !dolby.contains($0) }
         HStack(spacing: size * 0.85) {
             ForEach(plain, id: \.self) { Text($0) }
@@ -838,13 +849,16 @@ struct Formats: View {
 final class Fader {
     let player: AVPlayer; private(set) var heard: Float; private var want: Float, move: Task<Void, Never>? = nil, check: Task<Void, Never>? = nil
     static var quiet: Float = 1   // tests play almost silently
+    /// The sound stage plays the same beside the film. `share`: how much of what you hear comes from there.
+    weak var twin: AVPlayer?; @MainActor var share: Float = 0 { didSet { lay() } }
+    @MainActor private func lay() { player.volume = want * (1 - share); twin?.volume = want * share }
     init(_ p: AVPlayer, _ h: Float = 1) { player = p; heard = h; want = pow(h, 2.6) * Self.quiet; if want < 1 { p.volume = want } }
     var silent: Bool { heard < 0.15 }
     /// The level lives here and is never read back as truth: a player can answer with an old one for a while. It checks until the player agrees.
     @MainActor func set(_ h: Float) {
-        heard = max(0, min(1, h)); want = pow(heard, 2.6) * Self.quiet; player.volume = want; guard check == nil else { return }
+        heard = max(0, min(1, h)); want = pow(heard, 2.6) * Self.quiet; lay(); guard check == nil else { return }
         check = Task { @MainActor [weak self] in var same = 0
-            while same < 10 { try? await Task.sleep(for: .milliseconds(50)); guard let self, !Task.isCancelled else { return }; if abs(self.player.volume - self.want) > 0.004 { self.player.volume = self.want; same = 0 } else { same += 1 } }
+            while same < 10 { try? await Task.sleep(for: .milliseconds(50)); guard let self, !Task.isCancelled else { return }; if abs(self.player.volume - self.want * (1 - self.share)) > 0.004 { self.lay(); same = 0 } else { same += 1 } }
             self?.check = nil }
     }
     @MainActor func glide(to x: Float, over t: Double) {
@@ -860,7 +874,7 @@ final class Fader {
     /// What happens once it is silent.
     @MainActor func after(_ f: @escaping @MainActor () -> Void) { ending = f; if heard < 0.01 { arrive() } else if move == nil { glide(to: 0, over: 0.3) } }
     @MainActor private func arrive() { move = nil; if heard < 0.01, let f = ending { ending = nil; f() } }
-    @MainActor func again() { guard move == nil, heard > 0.99 else { return }; player.volume = want * 0.985; Task { @MainActor [weak self] in try? await Task.sleep(for: .milliseconds(40)); guard let self, self.move == nil, self.heard > 0.99 else { return }; self.player.volume = self.want } }
+    @MainActor func again() { guard move == nil, heard > 0.99, share == 0 else { return }; player.volume = want * 0.985; Task { @MainActor [weak self] in try? await Task.sleep(for: .milliseconds(40)); guard let self, self.move == nil, self.heard > 0.99 else { return }; self.player.volume = self.want } }
     @MainActor func hold() { move?.cancel(); move = nil }
     @MainActor func reset() { hold(); check?.cancel(); check = nil; heard = 1; want = Self.quiet; player.volume = want }
     @MainActor func finish() { hold(); check?.cancel(); check = nil; player.pause(); player.replaceCurrentItem(with: nil) }

@@ -198,7 +198,8 @@ struct SettingsPage: View {
                     Toggle(isOn: $previews) { Text("Trailers behind films"); Text("Play without sound until you turn it on.") }
                 }
                 Section("Sound and Subtitles") {
-                    Picker("Sound", selection: $space) { Text("Dolby Atmos and Surround").tag("full"); Text("Stereo").tag("stereo") }
+                    VStack(spacing: 14) { StagePanel(); if space == "ours" { StageSliders().frame(maxWidth: 480).transition(.blurReplace) } }.padding(.vertical, 10).frame(maxWidth: .infinity).animation(Motion.panel, value: space)
+                    Toggle("Stereo only", isOn: Binding(get: { space == "stereo" }, set: { Room.shared.choose($0 ? "stereo" : "full") }))
                     language("Spoken language", "Original", $speech); language("Subtitles", "Off", $text)
                 }
                 Section { AddOns(f: f) } header: { Text("Add-ons") } footer: { if !f.note.isEmpty { Text(f.note).foregroundStyle(.secondary) } }

@@ -87,6 +87,8 @@ final class Engine {
     func sound(from a: Double, to b: Double, wait: Bool, _ take: @escaping ([Data]) -> Void) { q.async { guard !self.closed else { return }; let n = self.piece(a), m = max(n, self.piece(b)); take((n...m).compactMap { self.cache[$0] ?? self.growing[$0] })
         if wait { for k in n...m where self.cache[k] == nil { self.taps[k, default: []].append { if case .data(let d) = $0 { take([d]) } } } } } }
     func has(_ t: Double) -> Bool { q.sync { cache[piece(t)] != nil } }
+    /// What is here of the piece around a moment, also while it is still arriving.
+    func bits(_ t: Double) -> Data? { q.sync { closed ? nil : cache[piece(t)] ?? growing[piece(t)] } }
     /// The piece of film around a moment, if it is in memory.
     func around(_ t: Double) -> Data? { q.sync { closed ? nil : cache[piece(t)] } }
     private func run(from n: Int) {

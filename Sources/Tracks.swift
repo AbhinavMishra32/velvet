@@ -57,33 +57,40 @@ struct Platter<V: View>: View {
 
 /// Audio or subtitles: what's in the film first, then what add-ons offer.
 struct TrackList: View {
-    @ObservedObject var model: PlayerModel; @ObservedObject var c: Captions; let kind: PlayerModel.Tray
+    @ObservedObject var model: PlayerModel; @ObservedObject var c: Captions; let kind: PlayerModel.Tray; var stage: CGFloat = 330; @StateObject private var more = More(); final class More: ObservableObject { @Published var on = ProcessInfo.processInfo.environment["TEST_MORE"] != nil }
     @AppStorage("range", store: Taste.store) private var range = "hdr"; @AppStorage("space", store: Taste.store) private var space = "full"
     var body: some View {
         VStack(alignment: .leading, spacing: 0) {
-            HStack { Text(kind == .audio ? model.bright ? "Sound and Picture" : "Audio" : "Subtitles").font(.system(size: 17, weight: .bold)); Spacer()
+            let spatial = kind == .audio && model.roomy && model.sound.contains("Atmos")
+            HStack(spacing: 10) {
+                if spatial, more.on { Button { withAnimation(Motion.panel) { more.on = false } } label: { Label("Adjust", systemImage: "chevron.left").font(.system(size: 17, weight: .bold)).contentShape(Rectangle()) }.buttonStyle(Press()).transition(.blurReplace) }
+                else if spatial { let o = Out.name(); VStack(alignment: .leading, spacing: 2) { Text("Spatial Audio").font(.system(size: 17, weight: .bold)); Label(o.0, systemImage: o.1).font(.system(size: 12, weight: .medium)).lineLimit(1).foregroundStyle(.secondary) }.transition(.blurReplace) }
+                else { Text(kind == .audio ? "Sound" : "Audio and Subtitles").font(.system(size: 17, weight: .bold)) }
+                Spacer()
+                if spatial, !more.on { Button { withAnimation(Motion.panel) { more.on = true } } label: { Image(systemName: "slider.horizontal.3").font(.system(size: 14, weight: .semibold)).frame(width: 34, height: 34).background(.white.opacity(0.10), in: .circle).contentShape(Circle()) }.buttonStyle(Press()).help("Adjust").accessibilityLabel("Adjust").transition(.blurReplace) }
                 if kind == .text, model.text != nil, !model.direct { HStack(spacing: 0) { step("minus", -0.25, "Show earlier"); Text(c.shift == 0 ? "In sync" : String(format: "%+.2f s", c.shift)).font(.system(size: 12, weight: .medium)).monospacedDigit().frame(width: 58); step("plus", 0.25, "Show later") }.background(.white.opacity(0.1), in: Capsule()) }
-            }.frame(height: 30).padding(.horizontal, 22).padding(.top, 16).padding(.bottom, 8)
-            if kind == .audio, model.roomy {
-                Picker("Sound", selection: Binding(get: { space }, set: { model.space(stereo: $0 == "stereo") })) { Text(model.sound.contains("Atmos") ? "Dolby Atmos" : "Surround").tag("full"); Text("Stereo").tag("stereo") }
-                    .pickerStyle(.segmented).labelsHidden().controlSize(.large).padding(.horizontal, 20).frame(height: 48, alignment: .top)
-            }
-            ScrollView { LazyVStack(alignment: .leading, spacing: 2) {
-                if kind == .audio { ForEach(model.audios) { t in Platter(on: model.audio == t.id, enabled: t.ok, tap: { model.hear(t) }) { label(t.name, [t.format, t.ok ? "" : "not supported yet", t.note].filter { !$0.isEmpty && $0 != t.name }.joined(separator: "  ·  "), model.audio == t.id) } } }
-                else {
+            }.frame(height: spatial ? 38 : 30).padding(.horizontal, 22).padding(.top, 16).padding(.bottom, 8)
+            if spatial, !more.on { StagePanel(tall: stage).padding(.horizontal, 18).transition(.blurReplace) }
+            else {
+            if spatial { if stage > 250 { StageView(tall: stage - 112).padding(.horizontal, 18).padding(.bottom, 10) }; StageSliders().padding(.horizontal, 24).padding(.bottom, 10); switcher("Stereo", Binding(get: { space == "stereo" }, set: { v in withAnimation(Motion.small) { model.space(v ? "stereo" : "full") } })) }
+            else if kind == .audio, model.roomy { Choice(all: [("full", "Surround"), ("stereo", "Stereo")], on: space == "stereo" ? "stereo" : "full") { v in model.space(v) }.padding(.horizontal, 18).frame(height: 50, alignment: .top) }
+            if kind == .text { ScrollView { LazyVStack(alignment: .leading, spacing: 2) {
+                if !model.audios.isEmpty { part("Audio"); ForEach(model.audios) { t in Platter(on: model.audio == t.id, enabled: t.ok, tap: { model.hear(t) }) { label(t.name, [t.format, t.ok ? "" : "not supported yet", t.note].filter { !$0.isEmpty && $0 != t.name }.joined(separator: "  ·  "), model.audio == t.id) } } }
+                Group {
+                    part("Subtitles")
                     Platter(on: model.text == nil, tap: { model.read(nil) }) { label("Off", "", model.text == nil) }
                     ForEach(model.texts) { t in Platter(on: model.text == t.id, enabled: t.ok, tap: { model.read(t) }) { label(t.name, [t.ok ? "" : "Picture subtitles aren't supported yet", t.note == t.name ? "" : t.note].filter { !$0.isEmpty }.joined(separator: "  ·  "), model.text == t.id) } }
                     if !model.found.isEmpty { Text("From add-ons").font(.system(size: 12, weight: .semibold)).foregroundStyle(.secondary).padding(.leading, 14).padding(.top, 12).padding(.bottom, 4) }
                     ForEach(model.found) { t in Platter(on: model.text == t.id, tap: { model.read(t) }) { label(t.name, t.note, model.text == t.id) } }
                     if model.looking { Text("Looking for more…").font(.system(size: 13)).foregroundStyle(.secondary).padding(14) }
                     if !model.problem.isEmpty { Text(model.problem).font(.system(size: 13)).foregroundStyle(.secondary).padding(14) }
-                } }.padding(.horizontal, 8).padding(.bottom, 10) }.scrollBounceBehavior(.basedOnSize)
-            if kind == .audio, model.bright {
-                Toggle(isOn: Binding(get: { range != "standard" }, set: { range = $0 ? "hdr" : "standard" })) { Text(model.picture.contains("Dolby Vision") ? "Dolby Vision" : "HDR").font(.system(size: 15, weight: .medium)).frame(maxWidth: .infinity, alignment: .leading) }
-                    .toggleStyle(.switch).padding(.horizontal, 24).frame(height: 58, alignment: .center)
+                } }.padding(.horizontal, 8).padding(.bottom, 10) }.scrollBounceBehavior(.basedOnSize) }
+            Spacer(minLength: 0)
             }
         }
     }
+    func part(_ n: String) -> some View { Text(n).font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary).padding(.leading, 16).padding(.top, 10).padding(.bottom, 4) }
+    func switcher(_ n: String, _ on: Binding<Bool>) -> some View { Toggle(isOn: on) { Text(n).font(.system(size: 15, weight: .medium)).frame(maxWidth: .infinity, alignment: .leading) }.toggleStyle(.switch).padding(.horizontal, 24).frame(height: 52) }
     func step(_ i: String, _ d: Double, _ help: String) -> some View { Button { c.shift += d } label: { Image(systemName: i).font(.system(size: 11, weight: .bold)).frame(width: 30, height: 28).contentShape(Rectangle()) }.buttonStyle(.plain).help(help) }
     func label(_ a: String, _ b: String, _ on: Bool) -> some View {
         HStack { VStack(alignment: .leading, spacing: 2) { Text(a).font(.system(size: 15, weight: .medium)).lineLimit(1); if !b.isEmpty { Text(b).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) } }; Spacer(minLength: 8); if on { Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)) } }.accessibilityAddTraits(on ? .isSelected : [])

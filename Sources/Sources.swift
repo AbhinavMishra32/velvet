@@ -208,13 +208,23 @@ final class Finder: ObservableObject {
     }
 }
 
-/// Glass that grows out of the button that opened it and shrinks back into it.
+/// Glass that flows out of the button that opened it: a drop lifts off, widens and becomes the panel, a touch too large, then settles. Going back it is the same way without the bounce. Only the glass changes its shape. What is on it stands still at its full size and comes into focus.
 struct Popout<Content: View>: View {
-    let open: Bool, anchor: UnitPoint; @ViewBuilder let content: Content
+    let open: Bool, right: CGFloat; @ViewBuilder let content: Content   // how far the button's middle is from the right edge
+    static var slow: Double { ProcessInfo.processInfo.environment["TEST_SLOW"].flatMap(Double.init) ?? 1 }
     var body: some View {
-        content.transaction(value: open) { $0.animation = nil }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-            .modifier(Smoke(shape: RoundedRectangle(cornerRadius: 28, style: .continuous), still: true))
-            .scaleEffect(open ? 1 : 0.001, anchor: anchor).allowsHitTesting(open).disabled(!open).accessibilityHidden(!open)
+        GeometryReader { g in GlassEffectContainer { ZStack { if open {
+            content.frame(width: g.size.width, height: g.size.height, alignment: .top).transition(Motion.calm ? .identity : .modifier(active: Drop(p: 0, full: g.size, x: g.size.width - right), identity: Drop(p: 1, full: g.size, x: g.size.width - right)))
+        } } } }.environment(\.colorScheme, .dark).foregroundStyle(.white).animation(Motion.calm ? nil : .spring(response: (open ? 0.52 : 0.38) * Self.slow, dampingFraction: open ? 0.76 : 1), value: open).allowsHitTesting(open).accessibilityHidden(!open)
+    }
+}
+struct Drop: ViewModifier, Animatable { var p: Double; let full: CGSize, x: CGFloat; var animatableData: Double { get { p } set { p = newValue } }
+    func body(content: Content) -> some View {
+        let q = max(0, p), wide = pow(q, 0.85), tall = pow(q, 1.25), w = max(40, 46 + (full.width - 46) * wide), h = max(30, 34 + (full.height - 34) * tall), see = min(1, max(0, (q - 0.30) / 0.55)), soft = see * see * (3 - 2 * see)
+        let mid = x + (full.width / 2 - x) * min(1, wide) , low = full.height + 44 * (1 - min(1, pow(q, 0.6))) + (h - full.height > 0 ? (h - full.height) / 2 : 0), shape = RoundedRectangle(cornerRadius: min(30, h / 2), style: .continuous)
+        return content.frame(width: full.width, height: full.height).scaleEffect(0.96 + 0.04 * q, anchor: .bottom).blur(radius: 14 * (1 - soft)).opacity(soft)
+            .offset(x: full.width / 2 - mid, y: full.height / 2 - (low - h / 2)).frame(width: w, height: h).clipShape(shape).contentShape(shape)
+            .glassEffect(.regular.tint(.black.opacity(0.42)), in: shape).opacity(min(1, q * 9)).position(x: mid, y: low - h / 2)
     }
 }
 
