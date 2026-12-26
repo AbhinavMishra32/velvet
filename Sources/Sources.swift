@@ -213,7 +213,7 @@ struct Popout<Content: View>: View {
     let open: Bool, anchor: UnitPoint; @ViewBuilder let content: Content
     var body: some View {
         content.transaction(value: open) { $0.animation = nil }.frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).clipShape(RoundedRectangle(cornerRadius: 28, style: .continuous))
-            .glassEffect(.regular, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .modifier(Smoke(shape: RoundedRectangle(cornerRadius: 28, style: .continuous), still: true))
             .scaleEffect(open ? 1 : 0.001, anchor: anchor).allowsHitTesting(open).disabled(!open).accessibilityHidden(!open)
     }
 }

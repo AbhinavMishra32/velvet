@@ -33,7 +33,7 @@ final class Preview: ObservableObject {
         work = Task { @MainActor in
             defer { if !Task.isCancelled { busy = false } }; if !back { if was { await away() }; guard !Task.isCancelled else { return }; clear() }; guard let t, Self.on, t.id.hasPrefix("tt") else { return }
             func rest(_ ms: Int) async -> Bool { try? await Task.sleep(for: .milliseconds(ms)); return !Task.isCancelled }
-            guard await rest(page ? 700 : 1500) else { return }; var tries = 0, at: Double?
+            guard await rest(back ? 200 : page ? 700 : 1500) else { return }; var tries = 0, at: Double?
             while tries < 10, Self.on {   // a line that drops or a dead link is no reason to stop: the next source goes on from the same place, and after that they are looked up anew
                 let links = await Trailers.links(t); guard !Task.isCancelled else { return }; if let links, links.isEmpty { return }
                 for u in (links ?? []).prefix(4) { let r = await run(u, t.id, at); if Task.isCancelled { return }; if r.off { return }; if let x = r.at { at = x; tries = 0 } }
@@ -45,7 +45,7 @@ final class Preview: ObservableObject {
     /// Plays one source for as long as the film is in front of you, over and over. It only comes back when the source gives up (`at`: how far it was) or trailers are turned off.
     @MainActor private func run(_ u: URL, _ t: String, _ resume: Double?) async -> (off: Bool, at: Double?) {
         let it = AVPlayerItem(url: u), o = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]), no = (off: false, at: Double?.none); it.add(o); it.preferredForwardBufferDuration = 12; id = t; out = o
-        player.replaceCurrentItem(with: it); let began = Date(); while it.status == .unknown, -began.timeIntervalSinceNow < 7 { try? await Task.sleep(for: .milliseconds(30)); if Task.isCancelled { return no } }
+        Swell.shared.follow(it); player.replaceCurrentItem(with: it); let began = Date(); while it.status == .unknown, -began.timeIntervalSinceNow < 7 { try? await Task.sleep(for: .milliseconds(30)); if Task.isCancelled { return no } }
         guard it.status == .readyToPlay else { player.replaceCurrentItem(with: nil); return no }
         func go(_ s: Double) async { let r = CMTime(seconds: 1.5, preferredTimescale: 600); await player.seek(to: .init(seconds: s, preferredTimescale: 600), toleranceBefore: r, toleranceAfter: r) }
         let d = it.duration.seconds, from = d > 70 ? 14.0 : d > 40 ? 6 : 0, first = resume.map { $0 < d - 14 ? $0 : from } ?? from; end = !d.isFinite ? .infinity : d > 40 ? d - 12 : d   // past the notices at the start, and round again before the credits
@@ -69,7 +69,7 @@ final class Preview: ObservableObject {
     @MainActor private func pull(_ change: @escaping () -> Void) async { withAnimation(.timingCurve(0.4, 0, 0.8, 1, duration: 0.42)) { soft = true }; try? await Task.sleep(for: .milliseconds(400)); change(); try? await Task.sleep(for: .milliseconds(40)); withAnimation(.spring(response: 0.95, dampingFraction: 1)) { soft = false } }
     @MainActor private func away() async { guard shown else { return }; withAnimation(Motion.blur) { soft = true }; try? await Task.sleep(for: .milliseconds(180)); shown = false; still = nil; tint = nil; withAnimation(Motion.focus) { soft = false }; player.pause() }
     private func colours(_ o: AVPlayerItemVideoOutput) async -> CGImage? { let x = Out(o: o); return await withCheckedContinuation { c in Self.eye.async { let t = Self.now(x.o); guard let b = x.o.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) ?? x.o.copyPixelBuffer(forItemTime: t - .init(value: 1, timescale: 12), itemTimeForDisplay: nil) else { return c.resume(returning: nil) }; let i = CIImage(cvPixelBuffer: b); c.resume(returning: Self.ci.createCGImage(i, from: i.extent)?.glow) } } }
-    @MainActor private func clear() { carried = false; feed?.stop(); feed = nil; player.pause(); player.replaceCurrentItem(with: nil); out = nil; id = nil; shown = false; still = nil; tint = nil; soft = false; crop = 1 }
+    @MainActor private func clear() { Swell.shared.forget(); carried = false; feed?.stop(); feed = nil; player.pause(); player.replaceCurrentItem(with: nil); out = nil; id = nil; shown = false; still = nil; tint = nil; soft = false; crop = 1 }
     /// The film itself starts now: the trailer stops in its last picture, which the opening carries on from.
     @MainActor func hold() {
         carried = false; feed?.stop(); feed = nil; work?.cancel(); busy = false; wide = false; soft = false; loud = false; player.isMuted = true; player.pause(); defer { player.replaceCurrentItem(with: nil); out = nil }

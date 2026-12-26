@@ -9,10 +9,12 @@ final class Show: ObservableObject {
     var picture: (() -> CGImage?)?    // the page exactly as it stands there
     var veil: (() -> (CGImage, CGSize, CGSize)?)?   // what lies over the picture, and the sizes of the window and the page
     @Published var quiet = false      // the words have said enough
+    @Published var homing = false     // the film goes back into its page
+    @Published var edges = false      // and the page has reached the places the film never covered
     private var run: Task<Void, Never>?, hand: Task<Void, Never>?
 
     @MainActor func begin(_ p: PlayerModel) {
-        Tape.shared.warm(); guard !Motion.calm else { return }; run?.cancel(); hand?.cancel(); on = true; dark = false; opened = false; given = false; quiet = false
+        Tape.shared.warm(); guard !Motion.calm else { return }; run?.cancel(); hand?.cancel(); on = true; dark = false; opened = false; given = false; quiet = false; homing = false; edges = false
         run = Task { @MainActor [weak p] in
             func wait(_ ms: Int) async throws { try await Task.sleep(for: .milliseconds(ms)) }
             do {
@@ -22,13 +24,16 @@ final class Show: ObservableObject {
                 guard let p else { return }; if !p.progress.isEmpty, p.error == nil { p.loaded = 1; try await wait(220) }; quiet = true   // they fill with light, then leave
                 let late = Date(); while !given, p.error == nil, -late.timeIntervalSinceNow < 1.5 { try await wait(15) }
                 if given { opened = true; Task { @MainActor in await p.emerge() } } else { hand?.cancel(); p.net.recall = false; withAnimation(.spring(response: 1.0, dampingFraction: 0.96)) { opened = true } }; p.wake()   // the lens carries one picture into the other. Without it, the page parts in the middle
-                try await wait(750); end(); p.wake()   // everything is reset here, or the page would come back without its buttons
+                try await wait(750); end(stay: true); p.wake()   // everything is reset here, or the page would come back without its buttons
             } catch {}
         }
     }
     /// Back while the film is still opening: everything returns the way it came.
     @MainActor func reverse() { Preview.shared.release(); run?.cancel(); hand?.cancel(); given = false; withAnimation(Motion.travel) { dark = false; opened = false; quiet = false } }
-    @MainActor func end() { run?.cancel(); hand?.cancel(); picture = nil; veil = nil; if !given { Preview.shared.finish() }; on = false; dark = false; opened = false; given = false; quiet = false }
+    /// The page gets ready behind the running film: its picture alone, unseen, exactly where the lens will arrive.
+    @MainActor func home() { run?.cancel(); hand?.cancel(); var t = Transaction(); t.disablesAnimations = true; withTransaction(t) { homing = true; edges = false; dark = true; opened = false; quiet = true; given = true; on = true } }
+    /// `stay`: the film plays now, so the page's words and buttons stay away until it comes back.
+    @MainActor func end(stay: Bool = false) { run?.cancel(); hand?.cancel(); picture = nil; veil = nil; if !given { Preview.shared.finish() }; on = false; dark = stay; opened = false; given = false; quiet = false; homing = false; edges = false }
 }
 
 struct Overture: View {
@@ -36,15 +41,17 @@ struct Overture: View {
     var body: some View {
         ZStack {
             page.frame(width: size.width, height: size.height).opacity(show.given ? 0 : 1).transaction(value: show.given) { $0.animation = nil }   // may be larger than the window, but never pushes the button away
+            if show.homing, show.given { let a = player.net.aspect, h = max(0, size.height - size.width / a) / 2, w = max(0, size.width - size.height * a) / 2; if h > 2 || w > 2 {   // on a full screen the page also comes in from the edges the film left black
+                page.frame(width: size.width, height: size.height).mask { ZStack { VStack { Rectangle().frame(height: show.edges ? h : 0); Spacer(minLength: 0); Rectangle().frame(height: show.edges ? h : 0) }; HStack { Rectangle().frame(width: show.edges ? w : 0); Spacer(minLength: 0); Rectangle().frame(width: show.edges ? w : 0) } } } } }
             Glow(show: show, player: player, size: size).allowsHitTesting(false)
-            Button { player.leave() } label: { Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold)).frame(width: 40, height: 40).contentShape(Circle()) }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: Circle()).help("Back (Esc)")
+            Button { player.leave() } label: { Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold)).frame(width: 40, height: 40).contentShape(Circle()) }.buttonStyle(.plain).modifier(Smoke(shape: Circle())).help("Back (Esc)")
                 .padding(.leading, 92).padding(.top, 8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).offset(y: show.dark ? 0 : -80).opacity(show.opened ? 0 : 1).transaction(value: show.opened) { $0.animation = nil }
         }.frame(width: size.width, height: size.height).clipShape(Rectangle().inset(by: -240)).onChange(of: size, initial: true) { show.picture = { shot(page) }; show.veil = { shot(ZStack { Color.white; Shade(); lights }.frame(width: full.width, height: full.height)).map { ($0, size, full) } } }
     }
     /// The same page as a picture, for the lens.
     @MainActor private func shot(_ v: some View) -> CGImage? { let r = ImageRenderer(content: ZStack { Color.black; v }.frame(width: size.width, height: size.height).clipped().environment(\.colorScheme, .dark)); r.scale = min(2, 1920 / max(1, size.width)); return r.cgImage }
     private var lights: some View {
-        LinearGradient(stops: [.init(color: .black.opacity(0.42), location: 0), .init(color: .black.opacity(0.42), location: 0.75), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom).frame(height: full.height * 2.2).offset(y: show.dark ? full.height * 0.3 : -full.height * 1.7)   // the light leaves from top to bottom
+        LinearGradient(stops: [.init(color: .black.opacity(0.42), location: 0), .init(color: .black.opacity(0.42), location: 0.75), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom).frame(height: full.height * 2.2).offset(y: show.dark && !show.homing ? full.height * 0.3 : -full.height * 1.7)   // the light leaves from top to bottom
     }
     /// The film's picture. It stays still while an opening grows from its middle, with the film already running behind.
     var page: some View {

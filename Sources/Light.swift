@@ -60,7 +60,8 @@ final class Lamp {
         DispatchQueue.global(qos: .userInteractive).async { [self] in var s: Depth.Scale?; let d = Depth.shared.map(i, ci, device, queue, &s); DispatchQueue.main.async { if v.depth == nil { v.depth = d; v.scale = s } } }; return v
     }
     /// How near everything is in a frame of the running film.
-    func depth(_ b: CVPixelBuffer, _ s: inout Depth.Scale?) -> MTLTexture? { Depth.shared.map(CIImage(cvPixelBuffer: b), ci, device, queue, &s) }
+    func depth(_ b: CVPixelBuffer, _ s: inout Depth.Scale?) -> MTLTexture? { depth(CIImage(cvPixelBuffer: b), &s) }
+    func depth(_ i: CIImage, _ s: inout Depth.Scale?) -> MTLTexture? { Depth.shared.map(i, ci, device, queue, &s) }
     /// The running film as a texture, prepared for the lens like every other picture. Two are kept: the place being left and the one arrived at.
     static let wide = 2560; private var film: [MTLTexture?] = [nil, nil], frame = [0, 0], held: [(MTLTexture, MTLTexture, Int, Float)?] = [nil, nil]
     func film(_ b: CVPixelBuffer, _ k: Int, in c: MTLCommandBuffer) -> MTLTexture? { film(CIImage(cvPixelBuffer: b), k, in: c) }

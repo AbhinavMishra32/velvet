@@ -128,7 +128,7 @@ final class PlayerModel: ObservableObject {
     var thing = "film"   // or "episode"
     var gaveUp: ((String, Bool) -> Void)?
     private var leaving = false   // once you go back, nothing may start or restart the sound
-    func fail(_ s: String) { guard !leaving else { return }; if let g = gaveUp { gaveUp = nil; let was = ready; MainActor.assumeIsolated { leave() }; g(s, was); return }   // no error screen: back to the film's page, which says why
+    func fail(_ s: String) { guard !leaving else { return }; if let g = gaveUp { gaveUp = nil; let was = ready; MainActor.assumeIsolated { leave(plain: true) }; g(s, was); return }   // no error screen: back to the film's page, which says why
         load?.cancel(); meter?.cancel(); if !ready { engine?.stop(); engine = nil; stream?.close(); stream = nil }; error = s; controls = true }
     @MainActor private func stage(_ t: String) { let keep = onStage; close(); visible = true; title = t; leaving = false; if keep || show.on { onStage = true; return }; Task { @MainActor in try? await Task.sleep(for: .milliseconds(30)); withAnimation(Motion.travel) { onStage = true } } }
     @MainActor func open(_ source: String, title: String, autoplay: Bool = true, at: Double = 0) {
@@ -151,9 +151,11 @@ final class PlayerModel: ObservableObject {
         if old == nil, var i = page() { let w = Double(i.width), h = Double(i.height)
             if abs(w / h / a - 1) > 0.005 { let cw = min(w, h * a), ch = min(h, w / a); i = i.cropping(to: CGRect(x: (w - cw) / 2, y: (h - ch) / 2, width: cw, height: ch)) ?? i }   // only what the film will cover
             let c = i; old = await Task.detached(priority: .userInitiated) { Lamp.shared.make(CIImage(cgImage: c), exact: false) }.value }
+        let own = Preview.shared.moving ? [] : await taste(clock, clock + 4)
         guard let old, here(), !seeking else { net.old = nil; return false }
-        net.start = true; net.hop = false; net.ahead = nil; net.left = old; net.recall = true; let l = Date(); while !net.lit, here(), -l.timeIntervalSinceNow < 0.6 { try? await Task.sleep(for: .milliseconds(4)) }
-        guard here(), net.lit else { net.recall = false; net.start = false; net.old = nil; return false }
+        if !player.isMuted || Tape.test { Swell.shared.begin(home: false, film: own) }
+        net.start = true; net.turned = 0; net.hop = false; net.ahead = nil; net.left = old; net.recall = true; let l = Date(); while !net.lit, here(), -l.timeIntervalSinceNow < 0.6 { try? await Task.sleep(for: .milliseconds(4)) }
+        guard here(), net.lit else { net.recall = false; net.start = false; net.old = nil; Swell.shared.end(); return false }
         if Self.trace { print(String(format: "START lens after %.2f s, trailer runs %@", -from.timeIntervalSinceNow, net.old == nil ? "no" : "yes")) }; return true
     }
     /// And when it runs, the picture comes into focus and moves.
@@ -256,14 +258,40 @@ final class PlayerModel: ObservableObject {
         }
     }
     @MainActor func close() {
-        drop(); load?.cancel(); meter?.cancel(); player.pause(); player.replaceCurrentItem(with: nil); watch = nil; engine?.stop(); engine = nil; stream?.close(); stream = nil
+        drop(); Swell.shared.end(); load?.cancel(); meter?.cancel(); player.pause(); player.replaceCurrentItem(with: nil); watch = nil; engine?.stop(); engine = nil; stream?.close(); stream = nil
         unnip(); glimpse?.cancel(); glimpsing = -1; voice?.cancel(); voice = nil; resting?.cancel(); resting = nil; base = nil;  Tape.shared.free(0.15); reopening = false; Tape.shared.drop(wind); wind = nil; gone?.finish(); gone = nil; MainActor.assumeIsolated { Diary.shared.end() }; last = nil; next = nil; soon = nil; small = ""; begin = 0; fader.reset(); turn += 1; net.reset(); visible = false; onStage = false; ready = false; error = nil; time = 0; duration = 0; sound = ""; picture = ""; objects = 0; tray = .none; audios = []; texts = []; found = []; audio = nil; text = nil; looking = false; problem = ""; direct = false; asked = false; swapping = false; groups = [:]; fetch?.cancel(); captions.clear(); captions.shift = 0; progress = ""; detail = ""; loaded = 0; past = nil; left = nil; forget?.cancel(); crop = 0; target = nil; seeking = false; resume = false; player.automaticallyWaitsToMinimizeStalling = true
     }
     @MainActor func explain(_ s: String, title: String) { close(); visible = true; self.title = title; error = s; Task { @MainActor in try? await Task.sleep(for: .milliseconds(30)); withAnimation(Motion.travel) { onStage = true } } }
     /// Travels back up first, then releases the video.
-    @MainActor func leave() { if !Self.quiet, last != nil { Last.forget() }; Diary.shared.end(); last = nil; soon = nil; leaving = true; Tape.shared.free(0.3); gaveUp = nil; resume = false; shape?(nil); load?.cancel(); resting?.cancel(); resting = nil; hush(0.16); Task { @MainActor in try? await Task.sleep(for: .milliseconds(170)); if leaving { player.pause() } }
+    @MainActor func leave(plain: Bool = false) { guard !homing else { return }; let way = !plain && !leaving && homeward(); if !Self.quiet, last != nil { Last.forget() }; Diary.shared.end(); last = nil; soon = nil; leaving = true; Tape.shared.free(0.3); gaveUp = nil; resume = false; load?.cancel(); resting?.cancel(); resting = nil; if way { return }; upward() }
+    /// The page comes back as one with the camera.
+    @MainActor private func upward() { shape?(nil); hush(0.16); Task { @MainActor in try? await Task.sleep(for: .milliseconds(170)); if leaving { player.pause() } }
         if show.on { show.reverse(); Task { @MainActor in try? await Task.sleep(for: .milliseconds(700)); guard leaving else { return }; onStage = false; show.end(); close() }; return }
-        withAnimation(Motion.travel) { onStage = false }; Task { @MainActor in try? await Task.sleep(for: .milliseconds(750)); if !onStage { close() } } }
+        show.dark = false; withAnimation(Motion.travel) { onStage = false }; Task { @MainActor in try? await Task.sleep(for: .milliseconds(750)); if !onStage { close() } } }
+    var home: (() -> Bool)?   // there is a page to go back to
+    private(set) var homing = false
+    /// The way back, a moment of its own. The film goes on running while it falls out of focus and its sound sinks. Deep in the blur the page takes its place, a light comes out of the distance towards you, and the page stands there sharp. Only then its words and buttons come up. False where there is nothing to go back to like this.
+    @MainActor private func homeward() -> Bool {
+        guard !Motion.calm, ready, error == nil, visible, onStage, !seeking, !net.lit, !reopening, !show.on, Lamp.shared.scene != nil, player.currentItem != nil, home?() == true else { return false }
+        homing = true; controls = false; tray = .none; voice?.cancel(); voice = nil; fader.sink(over: 1.2); let mine = turn, from = Date(), t = clock; func here() -> Bool { turn == mine && visible }
+        Task { @MainActor in defer { homing = false }; async let heard = taste(max(0, t - 5), t); show.home(); let old = await see(); while show.picture == nil, -from.timeIntervalSinceNow < 0.5 { try? await Task.sleep(for: .milliseconds(5)) }
+            var new: Vista?; if here(), old != nil, let i = show.picture?() { let c = Self.fitted(i, net.aspect); new = await Task.detached(priority: .userInitiated) { Lamp.shared.make(CIImage(cgImage: c), exact: true) }.value }; let own = await heard
+            guard here() else { return }; var lit = false; if let old, let new { net.back = true; net.landed = false; net.start = false; net.hop = false; net.turned = 0; net.focus = 0; net.left = old; net.ahead = new; if !player.isMuted || Tape.test { Swell.shared.begin(home: true, film: own) }; net.recall = true
+                let l = Date(); while !net.lit, here(), -l.timeIntervalSinceNow < 0.4 { try? await Task.sleep(for: .milliseconds(4)) }; lit = net.lit }
+            guard here() else { return }; guard lit else { Swell.shared.end(); net.recall = false; show.end(); return upward() }
+            if Self.trace { print(String(format: "HOME lens after %.2f s", -from.timeIntervalSinceNow)) }; try? await Task.sleep(for: .milliseconds(50)); net.recall = false; let w = Date()
+            while here(), net.turned < 0.999 || net.focus > 0.02, -w.timeIntervalSinceNow < 5 { if net.turned > 0.5, !show.edges { withAnimation(Motion.travel) { show.edges = true } }; if net.turned > 0.98, player.rate > 0 { player.pause() }; try? await Task.sleep(for: .milliseconds(8)) }
+            guard here() else { return }; if Self.trace { print(String(format: "HOME page stands after %.2f s", -from.timeIntervalSinceNow)) }; Swell.shared.end(); player.pause(); show.given = false; try? await Task.sleep(for: .milliseconds(34)); net.landed = true; net.untap(); shape?(nil); show.reverse()
+            try? await Task.sleep(for: .milliseconds(700)); guard here(), leaving else { return }; onStage = false; show.end(); close() }
+        return true
+    }
+    private static func fitted(_ i: CGImage, _ a: Double) -> CGImage { let w = Double(i.width), h = Double(i.height); guard abs(w / h / a - 1) > 0.005 else { return i }; let cw = min(w, h * a), ch = min(h, w / a); return i.cropping(to: CGRect(x: (w - cw) / 2, y: (h - ch) / 2, width: cw, height: ch)) ?? i }   // only what the film covers
+    /// A few seconds of the film's own sound, out of memory. Empty when it isn't there: nothing waits for it.
+    private func taste(_ a: Double, _ b: Double) async -> [([Float], [Float], Double)] {
+        guard let e = engine else { return [] }; final class Once { let l = NSLock(); var c: CheckedContinuation<[([Float], [Float], Double)], Never>?; func give(_ x: [([Float], [Float], Double)]) { l.withLock { c?.resume(returning: x); c = nil } } }; let o = Once()
+        return await withCheckedContinuation { c in o.c = c; DispatchQueue.global().asyncAfter(deadline: .now() + 0.35) { o.give([]) }
+            e.sound(from: a, to: b, wait: false) { d in DispatchQueue.global(qos: .userInteractive).async { guard let ear = Ear(e.head) else { return o.give([]) }; var l: [Float] = [], r = l; for x in d { guard let (_, p) = ear.hear(x, from: a, to: b), let c = p.floatChannelData else { continue }; let n = Int(p.frameLength), wide = p.format.channelCount >= 6; for i in 0..<n { let m = wide ? (c[2][i] * 0.7071) : 0; l.append(c[0][i] + m + (wide ? c[4][i] * 0.7071 : 0)); r.append(c[min(1, Int(p.format.channelCount) - 1)][i] + m + (wide ? c[5][i] * 0.7071 : 0)) } }; o.give(l.isEmpty ? [] : [(l, r, 48000)]) } } }
+    }
     /// Shows the controls, then hides them once the mouse rests.
     func wake() {
         if !controls { controls = true }; hide?.cancel(); MainActor.assumeIsolated { if ready, !leaving, let i = player.currentItem, i.presentationSize.width > 0 { if engine != nil { Tape.shared.warm() }; net.near = true; net.tap(i, wide: wide) } }
@@ -336,7 +364,9 @@ final class PlayerModel: ObservableObject {
         voice?.cancel(); voice = Task { @MainActor [weak self] in
             var was = self?.clock ?? 0, steps = 0; for _ in 0..<50000 { guard let self, !Task.isCancelled, self.turn == mine else { return }; let c = self.clock, d = c - was; was = c; if d > 0, d < 0.4 { steps += 1 }; if steps >= 2 || self.player.timeControlStatus == .paused && !self.playing { break };   // a film that only got its place in time isn't running yet: a slow one can load for half a minute
                 if self.player.timeControlStatus == .paused { self.player.automaticallyWaitsToMinimizeStalling = true; self.player.play() }; try? await Task.sleep(for: .milliseconds(12)) }
-            guard let start = self else { return }; if !soft || start.wind.map({ $0.reserve(start.clock) <= 0.75 }) ?? true { Tape.shared.free(Tape.mix) }; guard soft else { start.ramp(to: 1, t); return start.assure(mine, after: t) }
+            guard let start = self else { return }; if !soft || start.wind.map({ $0.reserve(start.clock) <= 0.75 }) ?? true { Tape.shared.free(Tape.mix) }; guard soft else {
+                let s = Date(); while start.show.on, !start.leaving, start.net.turned < 0.4, -s.timeIntervalSinceNow < 7 { try? await Task.sleep(for: .milliseconds(12)); guard !Task.isCancelled, start.turn == mine else { return } }   // out of its page, the film is heard as soon as it is there to see
+                start.ramp(to: 1, t); return start.assure(mine, after: t) }
             let f = start.fader; f.hold()
             if let k = start.wind, k.reserve(start.clock) > 0.75 { start.wind = nil; Tape.shared.play(k); let j = Date(); if Self.trace { print(String(format: "tape: new scene, %.1f s of sound", k.reserve(start.clock))) }   // its own sound comes into focus with the picture, and then the film's sound takes over without a seam
                 while let self, !Task.isCancelled, self.turn == mine, -j.timeIntervalSinceNow < Tape.up + 0.02, -j.timeIntervalSinceNow < 0.1 || k.running { try? await Task.sleep(for: .milliseconds(8)) }
@@ -533,7 +563,7 @@ struct PlayerView: View {
                         if model.stream != nil { choice("arrow.down.circle", "Download", .net) }; choice("captions.bubble", "Subtitles", .text)
                     }.shadow(color: .black.opacity(0.4), radius: 8).overlay(alignment: .leading) { let on = model.past != nil   // the way back always has the same place, whatever the title
                         Button { model.goBack() } label: { HStack(spacing: 7) { Image(systemName: "arrow.uturn.backward").font(.system(size: 12, weight: .bold)); Text(clock(model.pastFace)).font(.system(size: 14, weight: .semibold)).monospacedDigit() }.padding(.horizontal, 16).frame(height: 34).contentShape(Capsule()) }
-                            .buttonStyle(Press()).glassEffect(.regular.interactive(), in: Capsule()).fixedSize().scaleEffect(on ? 1 : 0.001, anchor: UnitPoint(x: 0.5, y: 1.4)).alignmentGuide(.leading) { $0.width + 18 }.allowsHitTesting(on).help("Back to where you were").accessibilityHidden(!on) }.modifier(Rise(on: up, order: 1, far: 134)) }
+                            .buttonStyle(Press()).modifier(Smoke(shape: Capsule())).fixedSize().scaleEffect(on ? 1 : 0.001, anchor: UnitPoint(x: 0.5, y: 1.4)).alignmentGuide(.leading) { $0.width + 18 }.allowsHitTesting(on).help("Back to where you were").accessibilityHidden(!on) }.modifier(Rise(on: up, order: 1, far: 134)) }
                 }
                 HStack(spacing: 18) {
                     icon("gobackward.10", "Back 10 seconds") { model.skip(-10) }.symbolEffect(.rotate.counterClockwise.byLayer, options: .speed(2.2), value: model.backs)
@@ -550,7 +580,7 @@ struct PlayerView: View {
             if model.tray != .none { Color.clear.contentShape(Rectangle()).onTapGesture { model.show(.none) } }   // click anywhere else to close
             GeometryReader { g in let rows = model.trayFace == .audio ? model.audios.count : model.texts.count + model.found.count + 2, tall = min(g.size.height - 220, 480, model.trayFace == .audio ? 66 + CGFloat(max(rows, model.roomy ? 0 : 1)) * 61 + (model.roomy ? 48 : 0) + (model.bright ? 58 : 0) : 74 + CGFloat(rows) * 58)
                 Popout(open: model.tray != .none, anchor: UnitPoint(x: model.trayFace == .net ? 0.82 : model.trayFace == .audio ? (model.stream == nil ? 0.66 : 0.53) : 0.953, y: 1)) { if model.trayFace == .net { NetPanel(net: model.net) } else { TrackList(model: model, c: model.captions, kind: model.trayFace) } }.frame(width: 360, height: model.trayFace == .net ? 218 : tall).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(.trailing, 32).padding(.bottom, 126) }
-            Button(action: back) { Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold)).shadow(color: .black.opacity(0.35), radius: 4).frame(width: 40, height: 40).contentShape(Circle()) }.buttonStyle(.plain).glassEffect(.regular.interactive(), in: Circle()).help("Back (Esc)")
+            Button(action: back) { Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold)).shadow(color: .black.opacity(0.35), radius: 4).frame(width: 40, height: 40).contentShape(Circle()) }.buttonStyle(.plain).modifier(Smoke(shape: Circle())).help("Back (Esc)")
                 .padding(.leading, 92).padding(.top, 8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).offset(y: shown ? 0 : -80).animation(Motion.rise(shown, 1), value: shown)
                 .onChange(of: shown) { _, on in lights(on) }.onDisappear { lights(true) }
         }
@@ -558,7 +588,7 @@ struct PlayerView: View {
     }
     func lights(_ on: Bool) { for k in [NSWindow.ButtonType.closeButton, .miniaturizeButton, .zoomButton] { NSApp.windows.first { $0.styleMask.contains(.resizable) }?.standardWindowButton(k)?.isHidden = !on } }
     var up: Bool { shown && model.error == nil }
-    var shown: Bool { model.controls || !model.playing || model.tray != .none }
+    var shown: Bool { !model.homing && (model.controls || !model.playing || model.tray != .none) }
     /// Plain icons, the same kind as play and skip. The open one stays bright while the others step back.
     func choice(_ i: String, _ help: String, _ t: PlayerModel.Tray) -> some View { Button { model.show(t) } label: { Image(systemName: i).font(.system(size: 20, weight: .semibold)).opacity(model.tray == .none || model.tray == t ? 1 : 0.45).frame(width: 34, height: 34).contentShape(Rectangle()) }.buttonStyle(Press()).help(help).accessibilityLabel(help) }
     func icon(_ n: String, _ help: String, _ s: CGFloat = 20, _ f: @escaping () -> Void) -> some View { Button { f(); model.wake() } label: { Image(systemName: n).font(.system(size: s, weight: .semibold)).frame(width: 34, height: 34).contentShape(Rectangle()) }.buttonStyle(Press(deep: 0.84)).help(help) }

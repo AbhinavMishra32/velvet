@@ -11,6 +11,8 @@ import SwiftUI
     @Published var next: [Float] = []     // for each of those: how soon it is wanted, 0 when it is here or not asked for
     @Published var aim: Double?           // the moment under the pointer
     var start = false                    // a film starts out of its page
+    var back = false, landed = false     // and goes back into it. landed: the page stands there itself, so nothing needs to be drawn behind it any more
+    var focus: Float = 0, turned: Float = 0   // how far out of focus the light is just now, and how far the new scene has taken over
     var old: Preview.Feed?               // the trailer it starts out of, still running
     @Published var recall = false         // a film comes back, out of the scene it was left at
     @Published var waiting = false        // a jump is still filling
@@ -47,7 +49,7 @@ import SwiftUI
     var reel: Reel?, aspect = 16.0 / 9
     var marks: [(Double, Int)] = [], duration = 0.0; weak var stream: Torrent?; private var late = 0
     static let span = 120.0; nonisolated static let count = 40
-    func reset() { peers = 0; speed = 0; history = .init(repeating: 0, count: 14); track = []; cells = []; next = []; aim = nil; waiting = false; recall = false; start = false; old = nil; fill = 0; held = 0; marks = []; duration = 0; stream = nil; late = 0; reel?.stop(); reel = nil; still = nil; seen = []; travelling = false; blink = false; relay?.stop(); relay = nil; joined = false; left = nil; ahead = nil; near = false; slow = false; untap() }
+    func reset() { peers = 0; speed = 0; history = .init(repeating: 0, count: 14); track = []; cells = []; next = []; aim = nil; waiting = false; recall = false; start = false; back = false; landed = false; turned = 0; focus = 0; old = nil; fill = 0; held = 0; marks = []; duration = 0; stream = nil; late = 0; reel?.stop(); reel = nil; still = nil; seen = []; travelling = false; blink = false; relay?.stop(); relay = nil; joined = false; left = nil; ahead = nil; near = false; slow = false; untap() }
     /// Where a moment sits in the file. MKV seek points give exact positions; other files use an even spread.
     func byte(_ t: Double, _ size: Int64) -> Int64 {
         let t = min(max(t, 0), duration); guard duration > 0 else { return 0 }
@@ -96,7 +98,7 @@ struct Timeline: View {
                 .onContinuousHover { if case .active(let p) = $0 { model.aim(at: p.x / w * d, dragging: false) } else { model.aimEnded() } }
                 .overlay(alignment: .topLeading) { let s = Lens.size(net), lw = s.width, lh = s.height, x = CGFloat((focus ?? model.time) / d) * w, left = min(max(x - lw / 2, 0), max(0, w - lw))
                     Lens(net: net, time: focus ?? model.time, awake: focus != nil).frame(width: lw, height: lh)
-                        .glassEffect(.regular, in: RoundedRectangle(cornerRadius: net.still == nil ? 19 : 22, style: .continuous))
+                        .modifier(Smoke(shape: RoundedRectangle(cornerRadius: net.still == nil ? 19 : 22, style: .continuous), still: true))
                         .scaleEffect(focus == nil ? 0.001 : 1, anchor: UnitPoint(x: (x - left) / lw, y: 1.25)).animation(focus == nil ? Motion.tuck : Motion.panel, value: focus == nil)
                         .offset(x: left, y: -lh - 10).allowsHitTesting(false) }
                 .animation(thick > 5 ? Motion.panel : Motion.tuck, value: thick)
