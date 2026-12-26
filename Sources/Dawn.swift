@@ -51,19 +51,19 @@ final class Sky {
         var aim: Float = 0, pace: Float
         func change(_ t: Float) { if ring.x > (hop ? 0.3 : 0.72) || come > 0 { come = min(1, come + dt / t) } }
         // The blur walks from the background towards you at one steady speed, slow enough to follow with the eye: 2.5 s for the whole way while the film loads, half of that once the new scene is there. Only when the nearest thing is reached does it go on into the deep blur
-        func walk(_ ready: Bool, _ end: Float) -> Float { lead += dt * (ready ? 0.40 : lead < 0.5 ? 0.20 : max(0, 0.8 - lead) * 0.667); return ready && lead >= 0.5 ? end : lead }
+        func walk(_ ready: Bool, _ end: Float) -> Float { lead += dt * (ready ? 0.33 : lead < 0.5 ? 0.20 : max(0, 0.8 - lead) * 0.667); return ready && lead >= 0.5 ? end : lead }
         if on {
-            if let to, hop || come > 0 || to.exact || waited > 2.4 { change(hop ? 0.2 : 1.25); aim = hop ? 0.55 : walk(true, come < 1 ? 1 : 0.8); pace = hop ? 0.45 : lead < 0.5 ? 0.42 : 1.55 }
+            if let to, hop || come > 0 || to.exact || waited > 2.4 { change(hop ? 0.2 : 1.6); aim = hop ? 0.55 : walk(true, come < 1 ? 1 : 0.8); pace = hop ? 0.45 : lead < 0.5 ? 0.42 : 1.55 }
             else { aim = hop ? 0.4 : walk(false, 0); pace = 0.42 }   // the old scene plays on while its background, then all of it, slowly goes out of focus
         } else {
-            let s = Float(now.timeIntervalSince(left)), back = come > (hop ? 0.55 : 0.50) && to?.exact == true && !slow; if to != nil { change(hop ? 0.16 : 1.2) }
+            let s = Float(now.timeIntervalSince(left)), back = come > (hop ? 0.55 : 0.50) && to?.exact == true && !slow; if to != nil { change(hop ? 0.16 : 1.6) }
             aim = back ? 0 : hop ? 0.55 : walk(true, 1); pace = back ? (hop ? 0.7 : 2.3) : hop ? 0.4 : lead < 0.5 ? 0.42 : 1.55
             let lost = to?.exact != true && s > (hop ? 0.18 : 1.2); if film && (lost || settled || s > (hop ? 2 : 10)) || s > 11 { dawn.pull(1.06, hop ? 0.2 : 0.3, 1, dt); if dawn.x >= 1, clear || s > 12 { over = true } }
         }
         // Slow the lens through the subject, leaving the deep blend on its own clock.
         if !hop, aim == 0 || lead >= 0.5 {
             let zone = min(1, max(0, (0.60 - ring.x) / 0.25))
-            pace *= 1 + (aim == 0 ? 0.70 : 0.40) * zone * zone * (3 - 2 * zone)
+            pace *= 1 + (aim == 0 ? 1.0 : 0.55) * zone * zone * (3 - 2 * zone)
         }
         goal.ease(aim, hop || aim == lead ? 0.22 : 0.45, dt); ring.ease(goal.x, pace, dt)   // the goal glides too, so even the push on the spring never starts or stops at once
         let next = pass + dt / Self.loop, end = !on && Int(next) > Int(pass); if !end { pass = next }; glow.pull(hop || end || ring.x > 0.6 ? 0 : 1, 0.6, 1, dt)   // a pass that has begun is finished, also when the film is there
@@ -87,15 +87,15 @@ final class Sky {
 }
 
 /// Tests only: draws each frame a second time out of sight and says which ones differ most from the one before, and what had changed.
-final class Jumps { static let on = ProcessInfo.processInfo.environment["TEST_JUMPS"] != nil, shared = Jumps(); private var sheet: MTLTexture?, last: [Float] = [], was = "", all: [(Double, Float, String)] = []; private let t0 = CACurrentMediaTime()
-    func note(_ b: Beam, _ from: Vista?, _ to: Vista?, _ live: [MTLTexture?], _ on: Bool) {
+final class Jumps { static let on = ProcessInfo.processInfo.environment["TEST_JUMPS"] != nil, shared = Jumps(); private var sheet: MTLTexture?, last: [Float] = [], was = "", all: [(Double, Float, String)] = [], prior = (0.0, Float(0)), line: [String] = []; private let t0 = CACurrentMediaTime()
+    func note(_ b: Beam, _ from: Vista?, _ to: Vista?, _ live: [MTLTexture?], _ on: Bool, _ film: Double) {
         let m = Lamp.shared; if sheet == nil { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 960, height: 400, mipmapped: true); d.usage = [.renderTarget, .shaderRead]; sheet = m.device.makeTexture(descriptor: d) }
         guard let sheet, let c = m.queue.makeCommandBuffer(), let o = m.device.makeBuffer(length: 30 * 12 * 8, options: .storageModeShared) else { return }; var b = b; b.size = SIMD2(960, 400); b.frame = SIMD4(0, 0, 960, 400); m.draw(sheet, b, from: from, to: to, live: live, in: c)
         if let e = c.makeBlitCommandEncoder() { e.generateMipmaps(for: sheet); e.copy(from: sheet, sourceSlice: 0, sourceLevel: 5, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: 30, height: 12, depth: 1), to: o, destinationOffset: 0, destinationBytesPerRow: 240, destinationBytesPerImage: 240 * 12); e.endEncoding() }
-        func id(_ x: AnyObject?) -> String { x.map { String(UInt(bitPattern: ObjectIdentifier($0).hashValue) % 9973) } ?? "-" }; let at = CACurrentMediaTime() - t0, now = "from \(id(from)) to \(id(to)) depths \(id(from?.depth)) \(id(to?.depth)) live \(live[0] != nil) \(live[1] != nil) lens \(b.focus < 6)", said = String(format: "focus %.2f here %.2f breath %.2f room %.2f glow %.2f on %@", b.focus, b.here, b.breath, b.room, b.glow, on ? "yes" : "no")
-        c.addCompletedHandler { _ in let p = o.contents().assumingMemoryBound(to: Float16.self), g = (0..<30 * 12 * 4).map { Float(p[$0]) }; DispatchQueue.main.async { [self] in if !last.isEmpty { all.append((at, zip(g, last).map { abs($0 - $1) }.max() ?? 0, said + (now != was ? " | CHANGED " + was + " -> " + now : ""))) }; last = g; was = now } }; c.commit()
+        func id(_ x: AnyObject?) -> String { x.map { String(UInt(bitPattern: ObjectIdentifier($0).hashValue) % 9973) } ?? "-" }; let at = CACurrentMediaTime() - t0, now = "from \(id(from)) to \(id(to)) depths \(id(from?.depth)) \(id(to?.depth)) live \(live[0] != nil) \(live[1] != nil) lens \(b.focus < 6)", said = String(format: "focus %.2f here %.2f breath %.2f room %.2f glow %.2f on %@", b.focus, b.here, b.breath, b.room, b.glow, on ? "yes" : "no") + String(format: ", %.0f ms after here %.2f", (at - prior.0) * 1000, prior.1); prior = (at, b.here); let mid = to?.mean ?? -1, old = from?.mean ?? -1, part = to?.part ?? -1, before = to?.before != nil
+        c.addCompletedHandler { _ in let p = o.contents().assumingMemoryBound(to: Float16.self), g = (0..<30 * 12 * 4).map { Float(p[$0]) }; DispatchQueue.main.async { [self] in if !last.isEmpty { let light = g.enumerated().filter { $0.0 % 4 == 1 }.map(\.1).reduce(0, +) / 360; line.append(String(format: "%.2f light %.2f film %.2f focus %.1f here %.2f old %.2f new %.2f part %.2f %@ live %@", at, light, film, b.focus, b.here, old, mid, part, before ? "blending" : "", live[1] == nil ? "no" : "yes")); let d = zip(g, last).map { abs($0 - $1) }, k = d.indices.max { d[$0] < d[$1] } ?? 0; all.append((at, d[k], said + String(format: ", column %d row %d colour %d from %.3f to %.3f, %d cells moved", k / 4 % 30, k / 120, k % 4, last[k], g[k], d.filter { $0 > 0.1 }.count) + (now != was ? " | CHANGED " + was + " -> " + now : ""))) }; last = g; was = now } }; c.commit()
     }
-    func tell() { let m = all.map(\.1).sorted(); guard m.count > 9 else { return }; print(String(format: "JUMPS %d frames, usually %.4f, 95%% under %.4f", m.count, m[m.count / 2], m[m.count * 95 / 100])); for x in all.sorted(by: { $0.1 > $1.1 }).prefix(14).sorted(by: { $0.0 < $1.0 }) { print(String(format: "JUMP %.4f at %.2f: ", x.1, x.0) + x.2) }; print("STEPS " + stride(from: 0, to: all.count, by: 30).map { String(format: "%.1f:%.4f", all[$0].0, all[$0..<min(all.count, $0 + 30)].map(\.1).max() ?? 0) }.joined(separator: " ")) }
+    func tell() { if let k = all.indices.max(by: { all[$0].1 < all[$1].1 }) { for i in stride(from: max(0, k - 40), to: min(line.count, k + 12), by: 3) { print("LINE", line[i]) } }; let m = all.map(\.1).sorted(); guard m.count > 9 else { return }; print(String(format: "JUMPS %d frames, usually %.4f, 95%% under %.4f", m.count, m[m.count / 2], m[m.count * 95 / 100])); for x in all.sorted(by: { $0.1 > $1.1 }).prefix(14).sorted(by: { $0.0 < $1.0 }) { print(String(format: "JUMP %.4f at %.2f: ", x.1, x.0) + x.2) }; print("STEPS " + stride(from: 0, to: all.count, by: 30).map { String(format: "%.1f:%.4f", all[$0].0, all[$0..<min(all.count, $0 + 30)].map(\.1).max() ?? 0) }.joined(separator: " ")) }
 }
 
 struct LightView: NSViewRepresentable {
@@ -130,7 +130,7 @@ struct LightView: NSViewRepresentable {
             b.size = SIMD2(Float(metal.drawableSize.width), Float(metal.drawableSize.height)); let k = metal.contentsScale, a = net.aspect, hug = abs(bounds.width / bounds.height / a - 1) < 0.005, w = hug ? bounds.width : min(bounds.width, bounds.height * a), h = hug ? bounds.height : w / a
             b.frame = SIMD4(Float((bounds.midX - w / 2) * k), Float((bounds.midY - h / 2) * k), Float(w * k), Float(h * k)); b.aspect = Float(a); b.crop = Float(crop); b.calm = Motion.calm ? 1 : 0
             room.ease(hdr && net.pin == nil ? Float(min(1.6, max(0, (window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1) - 1))) : 0, 1.2, 1 / 60); b.room = net.pin == nil ? max(0, room.x) : 0   // the screen makes room for bright light in steps, the picture must not
-            Lamp.shared.draw(d.texture, b, from: from, to: to, live: live, in: c); if Jumps.on { Jumps.shared.note(b, from, to, live, sky.on) }; c.present(d); if Self.told { c.addCompletedHandler { b in let t = (b.gpuEndTime - b.gpuStartTime) * 1000; DispatchQueue.main.async { [weak self] in self?.cost.append(t) } } }; c.commit(); if metal.isHidden { metal.isHidden = false }
+            Lamp.shared.draw(d.texture, b, from: from, to: to, live: live, in: c); if Jumps.on { Jumps.shared.note(b, from, to, live, sky.on, at.seconds) }; c.present(d); if Self.told { c.addCompletedHandler { b in let t = (b.gpuEndTime - b.gpuStartTime) * 1000; DispatchQueue.main.async { [weak self] in self?.cost.append(t) } } }; c.commit(); if metal.isHidden { metal.isHidden = false }
         } }
     }
     func makeNSView(context: Context) -> Pane { let v = Pane(); v.net = net; return v }

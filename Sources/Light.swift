@@ -152,8 +152,8 @@ final class Lamp {
         float aperture = smoothstep(-0.10, 0.42, f);
         float behind = toe(f - z);
         float inFront = toe(z - f) * aperture * 0.72;
-        float separation = 1.0 + 0.80 * (1.0 - smoothstep(0.95, 2.4, f));
-        return (behind + inFront) * separation;
+        float separation = 1.0 + 1.5 * (1.0 - smoothstep(0.90, 3.2, f));   // while the focus is inside the scene, near and far come clearly apart
+        return (behind * mix(1.28, 0.86, saturate(z)) + inFront) * separation;   // and also deep in the blur what is far stays softer than what is near
     }
     float ring(float z, float f) { return 0.0047 * defocus(z, f); }
     // Apple's lens hands over little by little before it is switched off, so no lamp changes its shape at once
@@ -202,8 +202,8 @@ final class Lamp {
         // The new scene comes in through the depth: it is there first where the old one is farthest away and reaches what is nearest last, like the blur before it. The distance is taken so soft that no outline is left in it, and light leans on it: what glows in the new scene is there a little earlier
         float turned = b.here;
         if (turned > 0.0005 && turned < 0.9995) {
-            float place = had > 0.5 ? mix(mix(fa.y, fa.x, 0.45), mix(fb.y, fb.x, 0.45), 0.22) : mix(fb.y, fb.x, 0.45);
-            turned = out(saturate(place * 0.80 + 0.20 * (1.0 - smoothstep(0.12, 0.80, light(filmB, uv, b.aspect)))), b.here, 0.62);
+            float place = had > 0.5 ? mix(mix(fa.y, fa.x, 0.75), mix(fb.y, fb.x, 0.75), 0.25) : mix(fb.y, fb.x, 0.75);
+            turned = out(saturate(place * 0.88 + 0.12 * (1.0 - smoothstep(0.12, 0.80, light(filmB, uv, b.aspect)))), b.here, 0.40);
         }
         if (had > 0.5 && turned < 0.995) {
             float gone = defocus(za, b.focus);
@@ -218,7 +218,7 @@ final class Lamp {
                 // Use the lens's already diffuse light. A bounded bias preserves
                 // the endpoints and avoids sampling two full blur kernels per pixel.
                 float meanB = bright(filmB.sample(smooth, float2(0.5), level(12.0)).rgb);
-                float lead = 0.80 * (lit(bright(c), meanB) - 0.5) + 0.16 * (fb.y - 0.5);
+                float lead = 0.55 * (lit(bright(c), meanB) - 0.5) + 0.16 * (fb.y - 0.5);
                 float g = turned + lead * turned * (1.0 - turned);
                 col = mix(mix(col, c, g), toSeen(mix(toReal(col), toReal(c), g)), 0.12);
             } else { col = c; }

@@ -16,6 +16,7 @@ final class Depth {
         let u = base.appendingPathComponent("depth.mlmodelc", isDirectory: true); if weight(u) == weight(own), weight(own)[0] > 0 { return u }
         let new = base.appendingPathComponent("depth-\(UUID().uuidString)", isDirectory: true); try? f.createDirectory(at: base, withIntermediateDirectories: true); guard (try? f.copyItem(at: own, to: new)) != nil else { return own }; try? f.removeItem(at: u); do { try f.moveItem(at: new, to: u); return u } catch { try? f.removeItem(at: new); return own }
     }
+    var awake: Bool { lock.withLock { model != nil } }
     /// Loads it once, when the app starts. The very first time macOS prepares it for this chip, which takes a few seconds.
     func wake() { guard !asked else { return }; asked = true; q.async { [self] in
         let j = Date(), k = MLModelConfiguration(); k.computeUnits = .cpuAndNeuralEngine; guard let u = Self.home(), let m = try? MLModel(contentsOf: u, configuration: k), let i = m.modelDescription.inputDescriptionsByName.first, let z = i.value.imageConstraint, let o = m.modelDescription.outputDescriptionsByName.first else { return }
