@@ -114,3 +114,4 @@ Use generated clips and freely available Atmos and HDR demo clips.
 - Never ask Apple's player for the time, the chosen tracks or its state on the main thread while it loads. It can answer after a second.
 - The sound output must be awake before the player starts (`Tape.warm`). Otherwise the player waits for it, and the app waits for the player.
 - Ten seconds left or right in loaded film come out of memory, picture and sound, while the player catches up behind (`Relay`, `Quick`).
+- On the timeline only the played part is bright. What is loaded is just a shade lighter than the empty bar, so it is never mistaken for where you are.
