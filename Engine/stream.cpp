@@ -130,7 +130,7 @@ struct Stream {
 		{ std::lock_guard l(m); if (good.count(p)) return true; store->put(p, x); good.insert(p); lifted.insert(p); reused += int64_t(x->size); } cv.notify_all(); return true; }
 	int pieceAt(int64_t p) const { return int((offset + p) / plen); }
 
-	std::shared_ptr<lt::torrent_info const> info;
+	std::shared_ptr<lt::torrent_info const> info; vault::Label label;
 	/// The list of files from last time. A torrent that starts with it and wants nothing yet counts as finished: it tells the trackers so, and they send nobody. So it introduces itself without the list, like the first time, and gets it a moment later.
 	std::shared_ptr<lt::torrent_info const> late; bool whole = false; Clock::time_point called = Clock::now(); int calls = 0;
 	/// Something is needed and hardly anybody is there: asks again who shares it, soon at first and then more and more rarely.
@@ -273,7 +273,7 @@ struct Stream {
 					if (!me.waiting) { me.waiting = true; if (!quiet) { l.unlock(); aim(); l.lock(); continue; } } cv.wait_for(l, std::chrono::milliseconds(100)); if (hungUp(s)) { ok = false; break; } } me.waiting = false; }
 				if (trace && !quiet && me.pos == a) printf("  [%5lld ms] first bytes at %lld after %lld ms, %lld KB into piece %d, %d of %d blocks here\n", since(), (long long)a, (long long)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - asked).count(), (long long)start >> 10, p, data ? data->blocks.load() : 0, data ? int(data->got.size()) : 0);
 				if (!ok || !data || here <= 0) break; int64_t const n = std::min<int64_t>(std::min<int64_t>(here, z - me.pos + 1), 1 << 20);
-				ok = sendAll(s, data->data + start, size_t(n)); std::lock_guard l(m); me.pos += n;
+				ok = label.send(me.pos, reinterpret_cast<char const*>(data->data + start), size_t(n), [&](char const* b, size_t k) { return sendAll(s, b, k); }); std::lock_guard l(m); me.pos += n;
 			}
 			{ std::lock_guard l(m); readers.erase(&me); } if (trace) printf("  [%5lld ms] got %lld KB from %lld in %lld ms%s\n", since(), (long long)(me.pos - a) >> 10, (long long)a, (long long)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - asked).count(), ok ? "" : " (closed early)"); if (!ok) return;
 		}
@@ -356,6 +356,7 @@ extern "C" int64_t stream_read(void* p, int64_t pos, int64_t length, char* out) 
 	}
 	return done;
 }
+extern "C" void stream_label(void* p, int64_t at, char const* word) { static_cast<Stream*>(p)->label.set(at, word); }
 extern "C" void stream_close(void* p) {
 	auto* s = static_cast<Stream*>(p); auto t0 = Clock::now(); bool const trace = getenv("CLOSE_TRACE"); auto mark = [&](char const* w) { if (trace) printf("  close: %s at %lld ms\n", w, (long long)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count()); };
 	{ std::lock_guard l(s->m); s->stop = true; for (int x : s->socks) shutdown(x, SHUT_RDWR); } s->cv.notify_all();

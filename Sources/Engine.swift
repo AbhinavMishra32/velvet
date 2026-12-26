@@ -57,7 +57,8 @@ final class Engine {
     private func follow(_ h: FileHandle, _ i: Int) { var buf = Data(); let gap = Data("\n\n".utf8)
         while true { let d = h.availableData; if d.isEmpty { if !buf.isEmpty { onText?(Cue.read(String(decoding: buf, as: UTF8.self)), i) }; return }; buf += d
             if let r = buf.range(of: gap, options: .backwards) { onText?(Cue.read(String(decoding: buf[..<r.upperBound], as: UTF8.self)), i); buf = Data(buf[r.upperBound...]) } } }
-    func stop() { q.sync { closed = true; side.forEach { $0.terminate() }; running.values.forEach { $0.terminate() }; running = [:]; cache = [:]; listener?.cancel(); let w = taps.values.flatMap { $0 }; taps = [:]; growing = [:]; w.forEach { $0(.fail) } }; try? FileManager.default.removeItem(at: tmp) }
+    /// Never waits long: the queue may be busy handing film to the player, and leaving a film or quitting must not hang on that.
+    func stop() { let done = DispatchSemaphore(value: 0); q.async(qos: .userInitiated, flags: .enforceQoS) { [self] in closed = true; side.forEach { $0.terminate() }; running.values.forEach { $0.terminate() }; running = [:]; cache = [:]; listener?.cancel(); let w = taps.values.flatMap { $0 }; taps = [:]; growing = [:]; w.forEach { $0(.fail) }; try? FileManager.default.removeItem(at: tmp); done.signal() }; _ = done.wait(timeout: .now() + 0.25) }
 
     // MARK: pieces (all on q)
     private func segment(_ n: Int, _ tap: @escaping (Bit) -> Void) {
@@ -176,7 +177,7 @@ final class Engine {
                 self.segment(n) { bit in
                     switch bit {
                     case .data(let d): let h = begun ? "" : "HTTP/1.1 200 OK\r\nContent-Type: video/iso.segment\r\nTransfer-Encoding: chunked\r\n\r\n"; if !begun, Engine.trace { print(String(format: "  %.3f first of %d after %.0f ms", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000), n, -asked.timeIntervalSinceNow * 1000)) }; begun = true
-                        c.send(content: Data((h + String(d.count, radix: 16) + "\r\n").utf8) + d + Data("\r\n".utf8), completion: .idempotent)
+                        c.send(content: Data((h + String(d.count, radix: 16) + "\r\n").utf8), completion: .idempotent); c.send(content: d, completion: .idempotent); c.send(content: Data("\r\n".utf8), completion: .idempotent)   // in three parts, so a big piece isn't copied once more
                     case .done: if Engine.trace { print(String(format: "  %.3f sent %d after %.0f ms", Date().timeIntervalSince1970.truncatingRemainder(dividingBy: 1000), n, -asked.timeIntervalSinceNow * 1000)) }; c.send(content: Data("0\r\n\r\n".utf8), completion: .contentProcessed { e in e == nil ? self.read(c, Data(b[stop.upperBound...])) : c.cancel() })
                     case .fail: begun ? c.cancel() : send("text/plain", nil)
                     }

@@ -119,4 +119,9 @@ Use generated clips and freely available Atmos and HDR demo clips.
 - Ten seconds left or right, when that part is loaded, is a clean cut with no blur at all. Only when it isn't loaded does the lens help over the wait.
 - Far jumps, skipping intro or credits, and the next episode: the lens leaves focus slowly and finds it slowly, so both can be followed. Only the deep blur between is quick.
 - When a film stops by itself because data is missing, its last picture stays sharp. A slow band of light glides over it again and again; the small glass says what is still needed. When the film goes on, the band on its way is finished over the running picture. Only a jump goes out of focus.
+- **Jumps**: a place that is loaded is a plain cut, picture and sound, at any distance (`nip`). One that only the torrent has gets up to 1.2 s while the film runs on (`near`), then it is a cut too. Blur, light and sound of their own belong only to places that have to be fetched, and to the next episode.
+- **A film begins** (`gatherFirst`) when its next 10 s are here, on a slow line up to 30 s; after 40 s of waiting it goes with 10.
+- **Dolby Vision profile 5 in MP4** is often labelled `hvc1`, and macOS then shows green and purple. `Dolby.pure` finds the label, the local server sends `dvh1` in its place (`Label` in vault.hpp), the file on the disk stays as it is. Our own frames of such films use the curves in the RPU that macOS attaches to every frame.
+- After reopening, `follow` must come after `open`: opening clears what belonged to the film before. The other way round there is no next episode and no Skip.
+- The new place's own sound under the blur is only a breath until the new picture begins to show, and swells with it.
 - The next episode is only got ready while this one has two minutes in reserve, and it gives the line back as soon as fewer than 45 seconds are left.

@@ -52,10 +52,11 @@ final class Swell {
         /// The place you are going to, as it really sounds, behind a door that slowly opens. It goes round without a seam until the film's own sound takes over.
         fileprivate var coming: ([Float], [Float])?; private var now: ([Float], [Float])?, then: ([Float], [Float])?, spent: ([Float], [Float])?, turn = 0, there: Float = 0, dl = SIMD4<Float>(), ajar: Float = 0
         func place(_ n: Int, _ L: UnsafeMutablePointer<Float>, _ R: UnsafeMutablePointer<Float>) {
-            if now == nil, let c = coming { now = c; coming = nil; turn = 0 }; guard let a = now else { return }; let count = a.0.count, over = min(57600, count / 3); if then == nil, let c = coming, turn < count - over { then = c; coming = nil }; let b = then ?? a, one: Float = 1 / 48000
-            let want: Float = ended || h > 0.85 ? 0 : (1 - h); var last = false
-            a.0.withUnsafeBufferPointer { al in a.1.withUnsafeBufferPointer { ar in b.0.withUnsafeBufferPointer { bl in b.1.withUnsafeBufferPointer { br in for i in 0..<n {
-                there += (want - there) * (want > there ? 0.000075 : 0.00006); ajar = min(1, ajar + one / 1.6); var x = SIMD2<Float>(); let p = turn - (count - over)
+            if now == nil, let c = coming { now = c; coming = nil; turn = 0 }; guard let a = now else { return }; let count = a.0.count, over = min(57600, count / 3); if then == nil, let c = coming, turn < count - over { then = c; coming = nil }; let after = then ?? a, one: Float = 1 / 48000
+            let deep = min(1, max(0, (b - 0.6) / 0.3)), seen = min(1, h / 0.4)
+            let want: Float = ended || h > 0.85 ? 0 : max(0.22 * deep * deep * (3 - 2 * deep), seen * seen * (3 - 2 * seen)); var last = false   // only a breath of it once the old scene has dissolved. It swells as the new one begins to show, never before the picture
+            a.0.withUnsafeBufferPointer { al in a.1.withUnsafeBufferPointer { ar in after.0.withUnsafeBufferPointer { bl in after.1.withUnsafeBufferPointer { br in for i in 0..<n {
+                there += (want - there) * (want > there ? 0.000075 : 0.00006); if want > 0 { ajar = min(want > 0.3 ? 1 : 0.35, max(ajar, ajar + one / 1.6)) }; var x = SIMD2<Float>(); let p = turn - (count - over)
                 if p < 0 { x = SIMD2(al[turn], ar[turn]) } else if turn < count { let f = Float(p) / Float(over) * .pi / 2; x = SIMD2(al[turn], ar[turn]) * cos(f) + SIMD2(bl[min(p, bl.count - 1)], br[min(p, br.count - 1)]) * sin(f) } else { last = true; x = SIMD2(bl[min(p, bl.count - 1)], br[min(p, br.count - 1)]) }; turn += 1
                 let c = 1200 * pow(9, ajar) * one * 2 * .pi, k = c / (1 + c); dl.x += (x.x - dl.x) * k; dl.y += (x.y - dl.y) * k; dl.z += (dl.x - dl.z) * k; dl.w += (dl.y - dl.w) * k; let g = there * 0.95 * (0.6 + 0.4 * light); L[i] += dl.z * g; R[i] += dl.w * g } } } } }
             if last { turn -= count - over; spent = then == nil ? nil : now; if let t = then { now = t; then = nil } } }

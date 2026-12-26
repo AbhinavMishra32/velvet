@@ -25,6 +25,8 @@ void stream_hint(void *s, int64_t pos, int64_t length);
 int64_t stream_read(void *s, int64_t pos, int64_t length, char *out);
 /// How much of the film may be held from now on. 0: only find the people who share it and what is in it, and fetch nothing.
 void stream_room(void *s, int64_t capacity);
+/// Sends these four letters at this place of the file instead of what is there.
+void stream_label(void *s, int64_t at, const char *word);
 void stream_close(void *s);
 
 /// The films kept on this Mac. `size` in bytes: 0 off, below 0 chosen by itself.
@@ -37,6 +39,7 @@ void vault_flush(void);
 void *link_open(const char *url);
 int link_port(void *l);
 void link_stats(void *l, int64_t *fetched, int64_t *reused);
+void link_label(void *l, int64_t at, const char *word);
 void link_close(void *l);
 #ifdef __cplusplus
 }

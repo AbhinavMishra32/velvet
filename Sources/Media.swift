@@ -114,7 +114,7 @@ enum MKVCues {
         var p = from; let end = min(to, d.count); while p < end, let e = element(d, &p), e.size >= 0, e.start + e.size <= end { f(e); p = e.start + e.size }
     }
     private static func uint(_ d: [UInt8], _ e: Element) -> UInt64 { d[e.start..<(e.start + e.size)].reduce(0) { $0 << 8 | UInt64($1) } }
-    private static func reader(_ s: String) -> (Int, Int) async throws -> Data {
+    static func reader(_ s: String) -> (Int, Int) async throws -> Data {
         if s.hasPrefix("http"), let u = URL(string: s) {
             return { off, n in var r = URLRequest(url: u); r.timeoutInterval = 60; r.setValue("bytes=\(off)-\(off + n - 1)", forHTTPHeaderField: "Range")
                 let (d, resp) = try await URLSession.shared.data(for: r)

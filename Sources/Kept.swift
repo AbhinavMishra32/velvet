@@ -19,5 +19,6 @@ final class Kept: @unchecked Sendable {
         return await Task.detached(priority: .userInitiated) { link_open(s).map { Kept($0, s) } }.value }
     /// Bytes that came over the line, and bytes that were already here.
     var stats: (fetched: Int64, reused: Int64) { var a: Int64 = 0, b: Int64 = 0; link_stats(handle, &a, &b); return (a, b) }
+    func label(_ at: Int64) { link_label(handle, at, "dvh1") }
     deinit { let h = handle; DispatchQueue.global(qos: .utility).async { link_close(h) } }
 }

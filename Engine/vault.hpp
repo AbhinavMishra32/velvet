@@ -29,6 +29,12 @@
 #include <cstring>
 
 namespace vault {
+/// Some files name their picture wrongly. The right four letters are sent in that one place; what is kept on the disk stays as it came.
+struct Label { std::atomic<int64_t> at{-1}; char word[4] = {};
+	void set(int64_t p, char const* w) { memcpy(word, w, 4); at = p; }
+	/// Sends `n` bytes that lie at `pos` in the file.
+	template <class F> bool send(int64_t pos, char const* b, size_t n, F&& out) const { int64_t const p = at; if (p < 0 || p + 4 <= pos || p >= pos + int64_t(n)) return out(b, n);
+		size_t const i = size_t(std::max<int64_t>(0, p - pos)), e = size_t(std::min<int64_t>(int64_t(n), p + 4 - pos)); return (i == 0 || out(b, i)) && out(word + (pos + int64_t(i) - p), e - i) && (e == n || out(b + e, n - e)); } };
 
 struct Head { char magic[8] = {'A', 'T', 'M', 'V', 'L', 'T', '0', '1'}; int64_t size = 0, chunk = 0, used = 0, play = 0; };   // play: how far it has been watched
 
@@ -127,6 +133,7 @@ struct Link {
 	/// The start and the index are read only in part. Once the film runs, the rest of those few pieces is fetched, so it opens at once next time.
 	void fill() { for (int i = 0; i < 100 && !stop; ++i) usleep(200000); std::vector<int> v; { std::lock_guard l(sm); for (auto& [k, s] : scraps) if (k < 8 || k >= film->count() - 8) v.push_back(k); }
 		for (int k : v) { if (stop) return; if (!film->has(k)) { Pull x{this, -1, k * C, k * C + film->length(k), 0}; x.alone = true; fetch(x); } } }
+	Label label;
 	explicit Link(std::string u) : url(std::move(u)), real(url) {}
 
 	struct Pull { Link* l; int out; int64_t at, end, first; int64_t total = -1; long code = 0; bool probe = false, alone = false; std::string got; };
@@ -136,7 +143,7 @@ struct Link {
 		auto& x = *static_cast<Pull*>(p); size_t const len = s * n; if (x.l->stop || x.code != 206) return 0; if (x.probe) { x.got.append(d, len); return len; }
 		x.l->fetched += int64_t(len); size_t done = 0;
 		while (done < len && x.at < x.end) { int64_t const k = x.at / C, in = x.at % C; size_t const w = size_t(std::min<int64_t>(std::min<int64_t>(C - in, int64_t(len - done)), x.end - x.at));
-			if (x.out >= 0 && !sendAll(x.out, d + done, w)) return 0; x.l->keep(int(k), in, d + done, int64_t(w));
+			if (x.out >= 0 && !x.l->label.send(x.at, d + done, w, [&](char const* b, size_t n) { return sendAll(x.out, b, n); })) return 0; x.l->keep(int(k), in, d + done, int64_t(w));
 			x.at += int64_t(w); done += w; if (!x.alone && x.at % C == 0 && x.l->run(x.at) >= 4) return 0; }   // from here on it is on the disk
 		return x.at >= x.end && done < len ? 0 : len;
 	}
@@ -171,8 +178,8 @@ struct Link {
 			if (!sendAll(s, r.data(), r.size())) return; if (only) continue; int64_t at = a; int bad = 0;
 			while (at <= z && !stop) { int const k = int(at / C); int64_t const in = at % C;
 				if (loaded != k && film->has(k)) { piece.resize(size_t(film->length(k))); loaded = Vault::one().load(film, k, piece.data()) ? k : -1; }
-				if (loaded == k) { int64_t const n = std::min<int64_t>(int64_t(piece.size()) - in, z - at + 1); if (!sendAll(s, piece.data() + in, size_t(n))) return; reused += n; at += n; }
-				else { std::vector<char> some; if (int64_t n = std::min(scrap(k, in, some), z - at + 1); n > 0) { if (!sendAll(s, some.data(), size_t(n))) return; reused += n; at += n; continue; } Pull x{this, s, at, z + 1, at}; bool const ok = fetch(x); if (x.at == at) { if (gone(s) || ++bad > 3 || !ok) return; usleep(300000); } else bad = 0; at = x.at; }
+				if (loaded == k) { int64_t const n = std::min<int64_t>(int64_t(piece.size()) - in, z - at + 1); if (!label.send(at, piece.data() + in, size_t(n), [&](char const* b, size_t k) { return sendAll(s, b, k); })) return; reused += n; at += n; }
+				else { std::vector<char> some; if (int64_t n = std::min(scrap(k, in, some), z - at + 1); n > 0) { if (!label.send(at, some.data(), size_t(n), [&](char const* b, size_t k) { return sendAll(s, b, k); })) return; reused += n; at += n; continue; } Pull x{this, s, at, z + 1, at}; bool const ok = fetch(x); if (x.at == at) { if (gone(s) || ++bad > 3 || !ok) return; usleep(300000); } else bad = 0; at = x.at; }
 				if (at - a > (3 << 20) && at < size - (16 << 20)) film->play = at; }   // someone who reads on for a while is the film itself, not a look at its index
 		}
 	}
@@ -188,4 +195,5 @@ extern "C" void vault_clear(void) { vault::Vault::one().clear(); }
 extern "C" void* link_open(char const* url) { auto* l = new vault::Link(url); if (vault::Vault::one().on() && l->begin()) return l; delete l; return nullptr; }
 extern "C" int link_port(void* p) { return static_cast<vault::Link*>(p)->port; }
 extern "C" void link_stats(void* p, int64_t* fetched, int64_t* reused) { auto* l = static_cast<vault::Link*>(p); *fetched = l->fetched; *reused = l->reused; }
+extern "C" void link_label(void* p, int64_t at, char const* word) { static_cast<vault::Link*>(p)->label.set(at, word); }
 extern "C" void link_close(void* p) { delete static_cast<vault::Link*>(p); }
