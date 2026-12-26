@@ -16,6 +16,9 @@ import SwiftUI
     var old: Preview.Feed?               // the trailer it starts out of, still running
     @Published var recall = false         // a film comes back, out of the scene it was left at
     @Published var waiting = false        // a jump is still filling
+    @Published var dry = false            // it stopped by itself, not on the way somewhere: its last picture stays sharp, and the small glass says the rest
+    @Published var lamp = false           // meanwhile a band of light glides over that picture, slowly, again and again
+    var gliding = false                   // its last pass may still be on its way
     @Published var fill = 0.0             // while waiting: how much of what is needed to go on has arrived
     var pinned = false                    // tests hold the waiting state still
     @Published var held: Int64 = 0        // film in memory right now
@@ -51,7 +54,7 @@ import SwiftUI
     var reel: Reel?, aspect = 16.0 / 9
     var marks: [(Double, Int)] = [], duration = 0.0; weak var stream: Torrent?; private var late = 0
     static let span = 120.0; nonisolated static let count = 40
-    func reset() { peers = 0; speed = 0; history = .init(repeating: 0, count: 14); track = []; cells = []; next = []; aim = nil; waiting = false; recall = false; start = false; back = false; landed = false; turned = 0; focus = 0; old = nil; fill = 0; held = 0; marks = []; duration = 0; stream = nil; late = 0; reel?.stop(); reel = nil; still = nil; seen = []; travelling = false; blink = false; relay?.stop(); relay = nil; joined = false; left = nil; ahead = nil; near = false; slow = false; untap() }
+    func reset() { peers = 0; speed = 0; history = .init(repeating: 0, count: 14); track = []; cells = []; next = []; aim = nil; waiting = false; dry = false; lamp = false; gliding = false; recall = false; start = false; back = false; landed = false; turned = 0; focus = 0; old = nil; fill = 0; held = 0; marks = []; duration = 0; stream = nil; late = 0; reel?.stop(); reel = nil; still = nil; seen = []; travelling = false; blink = false; relay?.stop(); relay = nil; joined = false; left = nil; ahead = nil; near = false; slow = false; untap() }
     /// Where a moment sits in the file. MKV seek points give exact positions; other files use an even spread.
     func byte(_ t: Double, _ size: Int64) -> Int64 {
         let t = min(max(t, 0), duration); guard duration > 0 else { return 0 }
@@ -75,9 +78,9 @@ import SwiftUI
         peers = Int(st.peers); speed = st.speed; held = st.held; history = Array(history.dropFirst()) + [Double(st.speed)]; stall(busy)
     }
     func stall(_ busy: Bool) {
-        guard !pinned else { return }; late = busy ? late + 1 : 0; let w = late > 1; if w != waiting { fill = 0; if w, !travelling { stalled?() }; waiting = w }
+        guard !pinned else { return }; late = busy ? late + 1 : 0; let w = late > 1; if w != waiting { fill = 0; if w, !travelling { dry = !lit || gliding; stalled?() }; waiting = w; if !w, dry { dry = false }; if !w, lamp { lamp = false } }
     }
-    func hold() { late = 2; if !waiting { waiting = true } }   // the picture is here, but the film still has to collect a little
+    func hold() { late = 2; if !waiting { dry = !travelling && (!lit || gliding); waiting = true } }   // the picture is here, but the film still has to collect a little
     var rate: String { ByteCountFormatter.string(fromByteCount: speed, countStyle: .file) + "/s" }
     var crowd: String { peers == 1 ? "1 peer" : "\(peers) peers" }
 }

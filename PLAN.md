@@ -116,3 +116,7 @@ Use generated clips and freely available Atmos and HDR demo clips.
 - Ten seconds left or right in loaded film come out of memory, picture and sound, while the player catches up behind (`Relay`, `Quick`).
 - On the timeline only the played part is bright. What is loaded is just a shade lighter than the empty bar, so it is never mistaken for where you are.
 - The screen stays on while a film plays or loads (`Awake.swift`), and may sleep again when it is paused, over or minimised.
+- Ten seconds left or right, when that part is loaded, is a clean cut with no blur at all. Only when it isn't loaded does the lens help over the wait.
+- Far jumps, skipping intro or credits, and the next episode: the lens leaves focus slowly and finds it slowly, so both can be followed. Only the deep blur between is quick.
+- When a film stops by itself because data is missing, its last picture stays sharp. A slow band of light glides over it again and again; the small glass says what is still needed. When the film goes on, the band on its way is finished over the running picture. Only a jump goes out of focus.
+- The next episode is only got ready while this one has two minutes in reserve, and it gives the line back as soon as fewer than 45 seconds are left.

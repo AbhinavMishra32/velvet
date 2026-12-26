@@ -374,7 +374,7 @@ final class PlayerModel: ObservableObject {
         let now = clock; guard let full = net.reel?.full else { return nil }; return await Task.detached(priority: .userInitiated) { full(now).flatMap { Lamp.shared.make($0.0, exact: true) } }.value
     }
     /// The film ran dry while playing: its own frame waits in the light.
-    @MainActor private func dry() { guard !seeking else { return }; let mine = turn; net.left = nil; net.ahead = nil; net.hop = false; hush(0); swell(mine, soft: true, over: 0.5); Task { @MainActor [weak self] in let v = await self?.see(); if let self, self.turn == mine, self.net.waiting { self.net.left = v; self.net.ahead = v } } }
+    @MainActor private func dry() { guard !seeking else { return }; let mine = turn; net.left = nil; net.ahead = nil; net.hop = false; hush(0); swell(mine, soft: true, over: 0.5); Task { @MainActor [weak self] in let v = await self?.see(); if let self, self.turn == mine, self.net.waiting { self.net.left = v; if self.net.dry { if v != nil, !Motion.calm { self.net.lamp = true } } else { self.net.ahead = v } } } }
 
     // MARK: speed and sound that move with the picture
     private var handed = false   // the new scene is entirely the second player's job by now
@@ -535,7 +535,7 @@ final class PlayerModel: ObservableObject {
         Task { @MainActor [weak self] in
             if Self.trace { print(String(format: "partner there after %.0f ms", -from.timeIntervalSinceNow * 1000)) }
             // Behind the light it collects just enough to run on without a stop. Left to itself, macOS would wait up to a second longer
-            let there = Date(); while let self, self.turn == mine, self.partner === q, !self.net.lit && -from.timeIntervalSinceNow < 0.5 || !hop && self.net.lit && !self.net.heavy && -there.timeIntervalSinceNow < 2.6 || self.swift && (!self.enough(t) && -there.timeIntervalSinceNow < 1.2 || !self.warm && -there.timeIntervalSinceNow < 0.7) { try? await Task.sleep(for: .milliseconds(5)) }
+            let there = Date(); while let self, self.turn == mine, self.partner === q, !self.net.lit && -from.timeIntervalSinceNow < 0.5 || !hop && self.net.lit && !self.net.heavy && -there.timeIntervalSinceNow < 3.4 || self.swift && (!self.enough(t) && -there.timeIntervalSinceNow < 1.2 || !self.warm && -there.timeIntervalSinceNow < 0.7) { try? await Task.sleep(for: .milliseconds(5)) }
             guard let self, self.turn == mine, self.partner === q, self.visible, !self.leaving else { return }
             let last = self.fader; self.net.running = false; self.detach(); self.partner = nil; self.player = q; self.base = nil; self.attach(); self.fader = Fader(q, 0); self.net.adopt(i, eye); self.engine?.settle()
             self.watch = i.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { if i.status == .failed { self?.fail(i.error?.localizedDescription ?? "Playback failed.") } } }
@@ -562,7 +562,11 @@ extension PlayerModel {
         guard ready, playing, !seeking, !net.waiting, resting == nil, duration > 0 else { return false }; let t = clock, left = duration - t
         if let s = stream { let size = s.status.size, a = net.byte(t, size); return s.have([a, max(a + 1, size)]).first ?? 0 > 0.995 || left > 130 && s.have([a, max(a + 1, net.byte(t + 120, size))]).first ?? 0 > 0.995 }; return reserve(t) >= min(16, left - 0.8)
     }
-    @MainActor var short: Bool { net.waiting || !seeking && playing && reserve(clock) < min(5, duration - clock - 1) }
+    /// The next episode gives the line back long before this one could run dry: a slow line needs that time to catch up.
+    @MainActor var short: Bool {
+        if net.waiting { return true }; guard !seeking, playing else { return false }; let t = clock, left = duration - t
+        if let s = stream { let size = s.status.size, a = net.byte(t, size), b = left > 46 ? net.byte(t + 45, size) : size; return s.have([a, max(a + 1, b)]).first ?? 0 < 0.995 }; return reserve(t) < min(8, left - 1)
+    }
     /// `taken`: from here on it is the other episode. `back`: it stays with this one, and why; nil if it was called off.
     @MainActor func cross(_ a: Ahead, taken: @escaping () -> Void, back: @escaping (String?) -> Void) {
         guard crossing == nil, visible, !leaving, !homing, ready, error == nil, !show.on, !swapping, !reopening else { return }
@@ -579,7 +583,7 @@ extension PlayerModel {
             guard here() else { return crossed(a) }
             guard a.ready, !a.off, let i = a.item, let o = a.eye else { self.back(to: was, mine, first, on: on); return back(a.off ? nil : a.failed ?? "This episode takes too long to load.") }
             if let e = a.engine { wind = Tape.shared.arrive(e, at: a.at) { i.timebase.map { CMTimebaseGetTime($0).seconds } ?? a.at } }; let z0 = size(player.currentItem, engine), z1 = size(i, a.engine); net.was = (net.aspect, crop); net.will = z0 == z1 || z1.height <= 0 ? (net.aspect, crop) : (z1.width / z1.height, 0); net.ahead = a.view; let there = Date(); if let e = a.engine, let x = await taste(a.at, a.at + 10, of: e).first, here() { Swell.shared.room(x) }
-            while here(), !a.off, !net.lit && -there.timeIntervalSinceNow < 0.5 || net.lit && !net.heavy && -there.timeIntervalSinceNow < 2.8 { try? await Task.sleep(for: .milliseconds(5)) }
+            while here(), !a.off, !net.lit && -there.timeIntervalSinceNow < 0.5 || net.lit && !net.heavy && -there.timeIntervalSinceNow < 3.6 { try? await Task.sleep(for: .milliseconds(5)) }
             guard here() else { return crossed(a) }; if a.off { self.back(to: was, mine, first, on: on); return back(nil) }; take(a, i, o, mine, taken); if Self.trace || Ahead.trace { print(String(format: "cross: the next one takes over after %.2f s, from %.2f", -from.timeIntervalSinceNow, a.at)); let c = a.at; Task { @MainActor in while turn == mine, clock < c + 0.02, -from.timeIntervalSinceNow < 12 { try? await Task.sleep(for: .milliseconds(4)) }; let run = -from.timeIntervalSinceNow; while turn == mine, net.lit, -from.timeIntervalSinceNow < 15 { try? await Task.sleep(for: .milliseconds(8)) }; print(String(format: "cross: moves after %.2f s, sharp after %.2f s", run, -from.timeIntervalSinceNow)) } }
         }
     }
