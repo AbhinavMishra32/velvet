@@ -131,6 +131,11 @@ struct Stream {
 	int pieceAt(int64_t p) const { return int((offset + p) / plen); }
 
 	std::shared_ptr<lt::torrent_info const> info;
+	/// The list of files from last time. A torrent that starts with it and wants nothing yet counts as finished: it tells the trackers so, and they send nobody. So it introduces itself without the list, like the first time, and gets it a moment later.
+	std::shared_ptr<lt::torrent_info const> late; bool whole = false; Clock::time_point called = Clock::now(); int calls = 0;
+	/// Something is needed and hardly anybody is there: asks again who shares it, soon at first and then more and more rarely.
+	void call() { bool need; { std::lock_guard l(m); need = state == 1 && cap > 0 && last.peers < 4 && !coming.empty(); } if (!need) { if (last.peers >= 8) calls = 0; return; }
+		if (Clock::now() - called < std::chrono::seconds(std::min(120, 8 << std::min(calls, 4)))) return; called = Clock::now(); ++calls; tor.force_reannounce(0); tor.force_dht_announce(); }
 	/// A place on the disk, only once the film is really opened. Call it holding `m`.
 	void settle() {
 		auto const& ti = info; if (!ti || disk) return; disk = vault::Vault::one().enter(key, std::min(ti->layout().total_size(), int64_t(end) * plen) - int64_t(first) * plen, plen);
@@ -191,6 +196,7 @@ struct Stream {
 
 	/// Decides what to keep, what to fetch and what to drop. Runs whenever something changes.
 	void plan() {
+		if (!whole) return;   // nothing can be asked for before the library has the list too
 		std::map<int, int> want; std::vector<int> urgent; int leadNow; int64_t speed;
 		{
 			std::lock_guard l(m); if (state != 1 || cap <= 0) return; speed = last.speed;
@@ -234,12 +240,13 @@ struct Stream {
 			ses->wait_for_alert(std::chrono::milliseconds(30)); std::vector<lt::alert*> v; ses->pop_alerts(&v);
 			for (auto* a : v) {
 				if (auto* p = lt::alert_cast<lt::piece_finished_alert>(a)) { std::lock_guard l(m); int const i = int(p->piece_index); if (auto x = store->get(i)) { good.insert(i); lifted.erase(i); if (disk && i >= first && i < end && int64_t(x->size) >= disk->length(i - first)) vault::Vault::one().put(disk, i - first, x->data, x); } if (trace && since() < 14000) printf("  [%5lld ms] piece %d (of %d-%d, %d KB each)\n", since(), int(p->piece_index), first, end - 1, plen >> 10); cv.notify_all(); }
-				else if (lt::alert_cast<lt::metadata_received_alert>(a)) { if (auto ti = tor.torrent_file()) ready(ti); }
+				else if (lt::alert_cast<lt::metadata_received_alert>(a)) { whole = true; if (auto ti = tor.torrent_file()) ready(ti); }
 				else if (auto* e = lt::alert_cast<lt::torrent_error_alert>(a)) { std::lock_guard l(m); state = 2; error = e->message(); cv.notify_all(); }
 				else if (auto* s = lt::alert_cast<lt::state_update_alert>(a)) for (auto& t : s->status) { std::lock_guard l(m); last.peers = t.num_peers; last.seeds = t.num_seeds; last.speed = t.download_payload_rate; last.received = t.total_payload_download; last.wasted = t.total_redundant_bytes + t.total_failed_bytes; if (trace && since() < 14000) printf("  [%5lld ms] %d connected, %d known, %d KB/s, %lld KB in, %d good pieces\n", since(), t.num_peers, t.list_peers, t.download_payload_rate >> 10, (long long)t.total_payload_download >> 10, int(good.size())); }
 			}
-			if (Clock::now() - stats > std::chrono::milliseconds(trace ? 250 : 500)) { stats = Clock::now(); ses->post_torrent_updates(); bool idle; { std::lock_guard l(m); idle = cap <= 0 && state == 1; } if (idle) greet(); }
-			plan(); aim();
+			if (Clock::now() - stats > std::chrono::milliseconds(trace ? 250 : 500)) { stats = Clock::now(); ses->post_torrent_updates(); if (whole) call(); bool idle; { std::lock_guard l(m); idle = cap <= 0 && state == 1; } if (idle) greet(); }
+			if (late && since() > 400) { auto const in = late->info_section(); if (!whole) tor.set_metadata(lt::span<char const>(in.data(), in.size())); late = nullptr; }
+			plan(); if (whole) aim();
 		}
 	}
 
@@ -302,16 +309,16 @@ extern "C" void* stream_open(char const* hash, char const* trackers, int file, i
 		s->ses = std::make_unique<lt::session>(std::move(sp));
 		lt::add_torrent_params p = lt::parse_magnet_uri(std::string("magnet:?xt=urn:btih:") + hash); p.save_path = "/nonexistent";
 		std::shared_ptr<lt::torrent_info const> known; { std::string h; for (char const* c = hash; *c && h.size() < 64; ++c) if (isalnum((unsigned char)*c)) h += char(tolower(*c)); s->key = "t-" + h + "-" + (file < 0 ? std::string("x") : std::to_string(file)); auto& v = vault::Vault::one();
-			if (v.on()) if (std::ifstream f(v.dir + "/" + s->key + ".torrent", std::ios::binary); f) { std::vector<char> b((std::istreambuf_iterator<char>(f)), {}); lt::error_code ec; auto ti = std::make_shared<lt::torrent_info>(lt::span<char const>(b.data(), long(b.size())), ec, lt::from_span); if (!ec && ti->info_hashes().get_best() == p.info_hashes.get_best()) { p.ti = ti; known = ti; } } }   // seen before: its list of files is here
+			if (v.on()) if (std::ifstream f(v.dir + "/" + s->key + ".torrent", std::ios::binary); f) { std::vector<char> b((std::istreambuf_iterator<char>(f)), {}); lt::error_code ec; auto ti = std::make_shared<lt::torrent_info>(lt::span<char const>(b.data(), long(b.size())), ec, lt::from_span); if (!ec && ti->info_hashes().get_best() == p.info_hashes.get_best()) known = ti; } }   // seen before: its list of files is here
 		std::string t = trackers ? trackers : ""; size_t i = 0; while (i < t.size()) { size_t j = t.find('\n', i); if (j == std::string::npos) j = t.size(); std::string x = t.substr(i, j - i); if (x.rfind("tracker:", 0) == 0) x = x.substr(8); if (x.rfind("udp://", 0) == 0 || x.rfind("http", 0) == 0) p.trackers.push_back(x); i = j + 1; }
 		if (p.trackers.empty()) p.trackers = {"udp://tracker.opentrackr.org:1337/announce", "udp://open.stealth.si:80/announce", "udp://tracker.torrent.eu.org:451/announce"};
 		p.flags |= lt::torrent_flags::default_dont_download; p.flags |= lt::torrent_flags::sequential_download; p.flags &= ~(lt::torrent_flags::auto_managed | lt::torrent_flags::paused);
-		s->tor = s->ses->add_torrent(p); if (known) s->ready(known);
+		s->tor = s->ses->add_torrent(p); if (known) { s->late = known; s->ready(known); }
 		if (char const* e = getenv("TEST_PEERS")) for (int i = 0; i < atoi(e); ++i) s->tor.connect_peer(lt::tcp::endpoint(lt::make_address("127.0.0.1"), std::uint16_t(47100 + i)));   // the private test film
 	} catch (std::exception const& e) { s->state = 2; s->error = e.what(); }
 	s->listener = socket(AF_INET, SOCK_STREAM, 0); sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); socklen_t n = sizeof a;
 	if (bind(s->listener, reinterpret_cast<sockaddr*>(&a), n) == 0 && ::listen(s->listener, 16) == 0 && getsockname(s->listener, reinterpret_cast<sockaddr*>(&a), &n) == 0) s->port = ntohs(a.sin_port);
-	s->accepting = std::thread([s] { s->listen(); }); if (s->state == 0) s->loop = std::thread([s] { s->run(); });
+	s->accepting = std::thread([s] { s->listen(); }); if (s->state != 2) s->loop = std::thread([s] { s->run(); });   // also when the list of files is known from the start: this thread is what fetches the film
 	return s;
 }
 extern "C" void stream_room(void* p, int64_t capacity) { auto* s = static_cast<Stream*>(p); bool woke; { std::lock_guard l(s->m); woke = s->cap <= 0 && capacity > 0; s->cap = capacity; if (woke && s->state == 1) s->settle(); } if (woke && s->ses) { lt::settings_pack p; p.set_int(lt::settings_pack::connections_limit, 220); s->ses->apply_settings(p); } }

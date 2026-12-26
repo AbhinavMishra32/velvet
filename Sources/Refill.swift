@@ -5,7 +5,7 @@ import SwiftUI
     @Published private(set) var on = false
     @Published private(set) var goal = 4          // seconds of film it needs to go on
     @Published private(set) var here = 0.0        // and how many of them have arrived
-    @Published private(set) var words = "Loading Ahead"
+    @Published private(set) var words = "Loading"
     @Published private(set) var full = false      // everything is here: the beads run together
     private var since: Date?, shown = Date.distantPast, past: [(Date, Double)] = [], moved = Date(), said = Date.distantPast, ran = 0.0, was = -1.0, end: Task<Void, Never>?
     /// The film runs. After a while of that, a stop has nothing to do with what you did.
@@ -14,7 +14,7 @@ import SwiftUI
     func moot() { ran = 0; was = -1; since = nil; if on, !full { end?.cancel(); on = false } }
     /// It stands still. `need`: how much film it wants, `have`: how much of that is here, both in seconds.
     func lacks(_ need: Double, _ have: Double, crowd: Bool) {
-        let now = Date(); if since == nil { since = now; end?.cancel(); full = false; goal = max(1, Int(need.rounded(.up))); here = 0; past = []; moved = now; words = "Loading Ahead" }
+        let now = Date(); if since == nil { since = now; end?.cancel(); full = false; goal = max(1, Int(need.rounded(.up))); here = 0; past = []; moved = now; words = "Loading" }
         if Int(need.rounded(.up)) > goal { goal = Int(need.rounded(.up)) }
         let h = min(Double(goal) * 0.97, max(0, have)); if h > here + 0.02 { here = h; moved = now }   // it never goes back
         past.append((now, here)); past.removeAll { now.timeIntervalSince($0.0) > 8 }
@@ -22,29 +22,34 @@ import SwiftUI
         guard now.timeIntervalSince(said) > 1 else { return }; said = now; let w = say(now, crowd); if w != words { words = w }
     }
     private func say(_ now: Date, _ crowd: Bool) -> String {
-        if now.timeIntervalSince(moved) > 8 { return crowd ? "Waiting for Peers" : "Waiting for the Server" }
-        guard let a = past.first, now.timeIntervalSince(a.0) > 2, here - a.1 > 0.1 else { return "Loading Ahead" }
-        let s = (Double(goal) - here) / ((here - a.1) / now.timeIntervalSince(a.0)); return s < 4 ? "Almost There" : s < 12 ? "About 10 Seconds" : s < 57 ? "About \(Int((s / 5).rounded()) * 5) Seconds" : s < 90 ? "About a Minute" : s < 3000 ? "About \(Int((s / 60).rounded())) Minutes" : "Very Slow Connection"
+        if now.timeIntervalSince(moved) > 8 { return crowd ? "Waiting for peers" : "Waiting for the server" }
+        guard let a = past.first, now.timeIntervalSince(a.0) > 2, here - a.1 > 0.1 else { return "Loading" }
+        let s = (Double(goal) - here) / ((here - a.1) / now.timeIntervalSince(a.0)); return s < 4 ? "Almost ready" : s < 57 ? "\(max(1, Int((s / 5).rounded())) * 5) seconds" : s < 90 ? "1 minute" : s < 3000 ? "\(Int((s / 60).rounded())) minutes" : "Very slow connection"
     }
-    private func done() { since = nil; ran = 0; guard on, !full else { return }; full = true; here = Double(goal); words = "Playing"
+    private func done() { since = nil; ran = 0; guard on, !full else { return }; full = true; here = Double(goal); words = ""
         end = Task { [weak self] in let left = max(0.75, 1.3 + (self?.shown.timeIntervalSinceNow ?? 0)); try? await Task.sleep(for: .seconds(left)); guard !Task.isCancelled else { return }; self?.on = false } }
     func reset() { end?.cancel(); since = nil; ran = 0; was = -1; on = false; full = false; here = 0; past = [] }
 }
 
-/// A small piece of glass that comes down from the top edge. One bead for every second the film still needs. They fill from the left as the film arrives, and flow into one line when it goes on. It covers nothing and takes no clicks.
+/// A drop of clear glass that grows out of the top edge while the film gathers itself. A few words and one line of light, which runs on evenly and glows where it is just arriving. When the film goes on, the words slip away, the glass closes around the full line, and it goes back up into the edge. It covers nothing and takes no clicks.
 struct Refill: View {
     @ObservedObject var c: Cushion
+    private var part: Double { c.full ? 1 : min(1, max(0.03, c.here / Double(max(1, c.goal)))) }
     var body: some View {
-        VStack(alignment: .leading, spacing: 10) {
-            HStack(spacing: 12) { Text(c.words).contentTransition(.numericText()); Spacer(minLength: 8); Text("\(Int(c.here)) of \(c.goal) s").monospacedDigit().foregroundStyle(.white.opacity(0.7)).contentTransition(.numericText(value: c.here)) }.font(.system(size: 13, weight: .semibold)).lineLimit(1).animation(Motion.small, value: c.words).animation(Motion.small, value: Int(c.here))
-            TimelineView(.animation(minimumInterval: 1 / 30, paused: !c.on || c.full || Motion.calm)) { t in let beat = 0.5 + 0.5 * sin(t.date.timeIntervalSinceReferenceDate * 3.2)
-                HStack(spacing: c.full ? 0 : 3) { ForEach(0..<c.goal, id: \.self) { i in let part = min(1, max(0, c.here - Double(i))), next = !c.full && Int(c.here) == i
-                    Rectangle().fill(.white.opacity(0.2 + (next ? 0.16 * beat : 0))).overlay(alignment: .leading) { GeometryReader { g in Rectangle().fill(.white).frame(width: g.size.width * part) } }
-                        .clipShape(RoundedRectangle(cornerRadius: c.full ? 0 : 3, style: .continuous)).frame(height: next && !Motion.calm ? 6 + 2 * beat : 6) } }
-                    .frame(height: 8).clipShape(Capsule()) }.animation(Motion.reach, value: c.here).animation(Motion.reach, value: c.full).animation(Motion.reach, value: c.goal)
-        }.padding(.horizontal, 18).padding(.vertical, 13).frame(width: 272).modifier(Smoke(shape: RoundedRectangle(cornerRadius: 22, style: .continuous), still: true))
-            .scaleEffect(c.on ? 1 : 0.6, anchor: .top).offset(y: c.on ? 14 : -96).animation(c.on ? Motion.panel : Motion.sink, value: c.on)
+        HStack(spacing: c.full ? 0 : 14) {
+            Text(c.words).font(.system(size: 13, weight: .medium)).lineLimit(1).fixedSize().contentTransition(.numericText()).shadow(color: .black.opacity(0.35), radius: 3).frame(width: c.full ? 0 : nil, alignment: .trailing).clipped()
+            Ray(part: part, on: c.on && !c.full).frame(width: 104, height: 4)
+        }.padding(.horizontal, 17).frame(height: c.full ? 20 : 36).background { Capsule().fill(.black.opacity(0.26)) }.glassEffect(.clear, in: .capsule).environment(\.colorScheme, .dark).foregroundStyle(.white)
+            .animation(Motion.travel, value: c.full).animation(Motion.travel, value: c.words)
+            .scaleEffect(x: c.on ? 1 : 0.34, y: c.on ? 1 : 0.2, anchor: .top).offset(y: c.on ? 16 : -44).animation(c.on ? Motion.travel : Motion.sink, value: c.on)
             .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top).allowsHitTesting(false)
             .accessibilityElement(children: .ignore).accessibilityLabel("\(c.words), \(Int(c.here)) of \(c.goal) seconds ready").accessibilityHidden(!c.on)
     }
+    /// The line. Its end is the brightest part and breathes a little, so it lives even while nothing arrives.
+    private struct Ray: View { let part: Double, on: Bool
+        var body: some View { GeometryReader { g in let w = max(g.size.height, g.size.width * part)
+            ZStack(alignment: .leading) { Capsule().fill(.white.opacity(0.2))
+                Capsule().fill(LinearGradient(colors: [.white.opacity(0.72), .white], startPoint: .leading, endPoint: .trailing)).frame(width: w)
+                TimelineView(.animation(minimumInterval: 1 / 30, paused: !on || Motion.calm)) { t in let s = 0.5 + 0.5 * sin(t.date.timeIntervalSinceReferenceDate * 2.2); Circle().fill(.white).frame(width: 9, height: 9).blur(radius: 3.5).scaleEffect(0.8 + 0.7 * s) }.offset(x: w - 7)
+            }.animation(Motion.calm ? nil : .linear(duration: 0.6), value: part) } } }
 }

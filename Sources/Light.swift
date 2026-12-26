@@ -14,7 +14,7 @@ final class Vista {
 
 /// Everything the light needs to know for one frame. Each value has one job, see `Sky`.
 struct Beam { var size = SIMD2<Float>(1, 1); var time: Float = 0, dusk: Float = 0; var frame = SIMD4<Float>(0, 0, 1, 1), tint = SIMD4<Float>(1, 1, 1, 0)
-    var here: Float = 0, light: Float = 0, near: Float = 0, far: Float = 0, dawn: Float = 0, deep: Float = 0, breath: Float = 0, crop: Float = 0, had: Float = 0, calm: Float = 0, aspect: Float = 1.78, veil: Float = 1, room: Float = 0, mean: Float = 0.2, high0: Float = 0.6, high1: Float = 0.9, whole: Float = 0, slideA: Float = 0, slideB: Float = 0, own: Float = 0, move: Float = 0, way: Float = 1, pass: Float = 0, glow: Float = 0, focus: Float = -0.1, lensA: Float = 0, lensB: Float = 0, cropB: Float = 0; var frameB = SIMD4<Float>() }   // frameB, cropB: where the new scene lies, if its film has another shape
+    var here: Float = 0, light: Float = 0, near: Float = 0, far: Float = 0, dawn: Float = 0, deep: Float = 0, breath: Float = 0, crop: Float = 0, had: Float = 0, calm: Float = 0, aspect: Float = 1.78, veil: Float = 1, room: Float = 0, mean: Float = 0.2, high0: Float = 0.6, high1: Float = 0.9, whole: Float = 0, slideA: Float = 0, slideB: Float = 0, own: Float = 0, move: Float = 0, way: Float = 1, pass: Float = 0, glow: Float = 0, focus: Float = -0.1, lensA: Float = 0, lensB: Float = 0, cropB: Float = 0; var frameB = SIMD4<Float>(), sway = SIMD4<Float>(1, 0, 0, 1) }   // sway: how this pass of the lamp differs from the last one: its side, height, slant and width · frameB, cropB: where the new scene lies, if its film has another shape
 
 /// Draws the light on the graphics chip, in the film's own dynamic range. The shader is compiled once in the background when the app starts, because there is no Xcode here to do it earlier.
 final class Lamp {
@@ -122,7 +122,7 @@ final class Lamp {
     private static let written = """
     #include <metal_stdlib>
     using namespace metal;
-    struct Beam { float2 size; float time, dusk; float4 frame, tint; float here, light, near, far, dawn, deep, breath, crop, had, calm, aspect, veil, room, mean, high0, high1, whole, slideA, slideB, own, move, way, pass, glow, focus, lensA, lensB, cropB; float4 frameB; };
+    struct Beam { float2 size; float time, dusk; float4 frame, tint; float here, light, near, far, dawn, deep, breath, crop, had, calm, aspect, veil, room, mean, high0, high1, whole, slideA, slideB, own, move, way, pass, glow, focus, lensA, lensB, cropB; float4 frameB, sway; };
     struct V { float4 at [[position]]; float2 uv; };
     constexpr sampler smooth(filter::linear, mip_filter::linear, address::clamp_to_edge);
     vertex V sheet(uint i [[vertex_id]]) { float2 p = float2((i << 1) & 2, i & 2); V o; o.at = float4(p * float2(2, -2) + float2(-1, 1), 0, 1); o.uv = p; return o; }
@@ -166,15 +166,16 @@ final class Lamp {
     // The sheen: one soft lamp that travels through the scene, from behind the camera past you and on into the distance. Every place in the picture gets its position in space from the soft distances.
     // x: how much of the lamp a surface catches, by how near the lamp is and whether the surface faces it. y: the light in the air on the way to that surface. It ends where something stands in front of the lamp, and that is what shows where the lamp is, without any line around things
     float3 spot(texture2d<float> soft, float2 uv, float aspect) { float d = 0.7 + 2.6 * (1.0 - soft.sample(smooth, uv, level(1.5)).r); return float3((uv - 0.5) * float2(1.0, -1.0 / aspect) * 1.25, 1.0) * d; }
-    float2 lamp(texture2d<float> soft, float2 uv, float p, float aspect) {
+    float2 lamp(texture2d<float> soft, float2 uv, float p, float aspect, float4 sway) {
         float3 at = spot(soft, uv, aspect); float2 e = float2(0.022, 0.022 * aspect);
         float3 across = spot(soft, uv + float2(e.x, 0), aspect) - spot(soft, uv - float2(e.x, 0), aspect), up = spot(soft, uv - float2(0, e.y), aspect) - spot(soft, uv + float2(0, e.y), aspect);
         float3 face = normalize(mix(float3(0, 0, -1), normalize(cross(up, across)), 0.55)); if (face.z > 0.0) face = -face;   // turned towards the camera, and gentle: the distances are only relative
-        float q = p * p * (3.0 - 2.0 * p); float3 L = float3(mix(-0.62, 0.55, q) * (0.6 + 0.9 * p), 0.34 + 0.22 * sin(3.14159 * p), mix(0.45, 4.4, p * (0.80 + 0.20 * p)));
-        float3 to = L - at; float far = length(to), wide = 0.42 + 0.30 * max(0.0, L.z), fall = 1.0 / (1.0 + far * far / (wide * wide)); fall = saturate(fall * 1.7 - 0.10);   // it lights a wider space the farther away it is, so it stays as large in the picture as it ought to be
+        // Its place is told in the picture, not in the room: it comes in from beyond one edge, keeps its pace and leaves past the other one. So it never comes to rest and never shrinks to a point in the distance
+        float z = mix(0.55, 2.9, p * (1.25 - 0.25 * p)), u = mix(-0.66, 0.92, p) * sway.x; float3 L = float3(u * 1.25 * z, (0.10 + 0.07 * sin(3.14159 * p) + sway.y + sway.z * (p - 0.5)) * 1.25 * z, z);
+        float3 to = L - at; float far = length(to), wide = max(0.42 + 0.30 * z, 0.54 * z) * sway.w, fall = 1.0 / (1.0 + far * far / (wide * wide)); fall = saturate(fall * 1.7 - 0.10);   // it lights a wider space the farther away it is, so it stays as large in the picture as it ought to be
         float faces = (dot(face, to / max(far, 0.001)) + 0.75) / 1.75; faces = smoothstep(0.0, 0.85, faces);
         float way = length(at); float3 v = at / way; float s = dot(L, v), h = max(length(L - s * v), 0.16 + 0.16 * max(0.0, L.z)), air = max(0.0, atan((way - s) / h) + atan(s / h)) / 3.14159;   // the light along the whole line of sight, added up exactly
-        float ends = smoothstep(0.0, 0.18, p) * (1.0 - smoothstep(0.76, 1.0, p));
+        float ends = smoothstep(0.0, 0.18, p) * (1.0 - smoothstep(0.66, 1.0, p));
         float halo = length(L - s * v) / wide; return float2(fall * faces, air * exp(-1.6 * halo * halo)) * ends; }
     // The distances as Apple's lens gets them
     fragment float4 plane(V v [[stage_in]], constant float2& f [[buffer(0)]], texture2d<float> depth [[texture(0)]]) {
@@ -228,7 +229,7 @@ final class Lamp {
         // It catches on what is brighter than its surroundings, hair, cloth, wet leaves, the way real light glides over things, and the rest gives back a little of it, so the picture as a whole stays as bright as the film
         float y = bright(col);
         // Things answer by their own brightness, measured against the scene they are in: what is bright there catches the lamp, what is dark lets it pass and stays dark. So the light plays along what is already there and never lies over it
-        float2 l = mix(lamp(softA, uv, b.pass, b.aspect), lamp(softB, ub, b.pass, b.aspect), turned) * b.glow; float own = lit(y, b.mean), s = l.x * smoothstep(0.40, 0.80, own), gain = 0.38 * suit;
+        float2 l = mix(lamp(softA, uv, b.pass, b.aspect, b.sway), lamp(softB, ub, b.pass, b.aspect, b.sway), turned) * b.glow; float own = lit(y, b.mean), s = l.x * smoothstep(0.40, 0.80, own), gain = 0.38 * suit;
         // The lamp is an exposure, counted in stops of real light, as in a camera: it opens where the lamp is and closes a little everywhere else, so the light stands out without having to be strong
         float3 light = toReal(col); float top = max(light.r, max(light.g, light.b));
         float stops = s * (5.0 * gain + 0.16 * log2(clamp((y + 0.04) / (b.mean + 0.04), 0.3, 3.0))) - 0.42 * b.glow * (1.0 - s);   // contrast follows the lamp too. It is taken from the picture's own brightness and never from what stands beside it, because that would draw outlines

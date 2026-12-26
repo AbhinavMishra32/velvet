@@ -111,9 +111,9 @@ struct Glow: View {
 struct Murmur: View {
     @ObservedObject var player: PlayerModel; @StateObject private var words = Words()
     var body: some View {
-        TimelineView(.animation) { t in let f = words.light(player.ready ? 1 : player.loaded, t.date); ZStack { phrase(words.was, Letters(age: 9, gone: t.date.timeIntervalSince(words.left), fill: f)); phrase(words.now, Letters(age: t.date.timeIntervalSince(words.since), gone: nil, fill: f)) } }
+        TimelineView(.animation) { t in let f = words.light(player.poised ? 1 : player.loaded, t.date); ZStack { phrase(words.was, Letters(age: 9, gone: t.date.timeIntervalSince(words.left), fill: f)); phrase(words.now, Letters(age: t.date.timeIntervalSince(words.since), gone: nil, fill: f)) } }
             .frame(height: Letters.tall).mask { LinearGradient(stops: [.init(color: .white, location: 0.8), .init(color: .clear, location: 1)], startPoint: .top, endPoint: .bottom) }.accessibilityElement().accessibilityLabel(words.now)
-            .onChange(of: player.ready ? "" : player.progress, initial: true) { _, s in words.say(s) }
+            .onChange(of: player.poised ? "" : player.progress, initial: true) { _, s in words.say(s) }
     }
     private func phrase(_ s: String, _ l: Letters) -> some View { Text(s).font(.system(size: 34, weight: .semibold)).tracking(-0.4).foregroundStyle(.white).fixedSize().textRenderer(l).frame(maxWidth: .infinity).frame(height: Letters.tall) }
 }

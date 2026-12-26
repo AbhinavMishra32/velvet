@@ -17,6 +17,8 @@ final class PlayerModel: ObservableObject {
     private var hide: Task<Void, Never>?
     @Published var progress = ""
     @Published var loaded = 0.0      // how close the film is to starting, 0 to 1
+    @Published private(set) var holding = false     // the film could begin, but its first seconds are still gathering. The page or the trailer stays until they are here
+    var poised: Bool { ready && !holding }
     @Published private(set) var reopening = false   // a film comes back without the opening
     @Published var detail = ""       // the small line: peers and speed
     /// Says what a starting torrent is doing, and only ever moves forward. The amount needed is estimated from the size: both ends of the file and the first seconds.
@@ -123,7 +125,7 @@ final class PlayerModel: ObservableObject {
     private func attach() {
         observer = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 2), queue: .main) { [weak self] t in guard let self, !self.seeking, !self.scrubbing, !self.swapping, t.isNumeric else { return }; self.time = t.seconds; self.note(); MainActor.assumeIsolated { self.onward.tick(t.seconds, self.duration) }; if self.far, let i = self.player.currentItem { MainActor.assumeIsolated { self.net.buffered(i.loadedTimeRanges.map(\.timeRangeValue)) } } }
         ticker = player.addPeriodicTimeObserver(forInterval: CMTime(value: 1, timescale: 10), queue: .main) { [weak self] t in guard let self, t.isNumeric else { return }; if self.text != nil { self.captions.show(at: t.seconds) }; if !self.seeking, !self.swapping { self.engine?.lines(at: t.seconds) } }
-        rate = player.observe(\.timeControlStatus) { [weak self] p, _ in let on = p.timeControlStatus != .paused; DispatchQueue.main.async { guard let self, on ? self.resting == nil : !self.resume else { return }; self.playing = on } }   // on its way to another place the film is still playing, as far as you are concerned
+        rate = player.observe(\.timeControlStatus) { [weak self] p, _ in let on = p.timeControlStatus != .paused; DispatchQueue.main.async { guard let self, on ? self.resting == nil : !self.resume && !self.holding else { return }; self.playing = on } }   // on its way to another place the film is still playing, as far as you are concerned
     }
     /// Called when the film can't go on: why, and whether it had been playing.
     var thing = "film"   // or "episode"
@@ -138,7 +140,7 @@ final class PlayerModel: ObservableObject {
         load = Task { @MainActor in do { let k = await Kept.open(source); try Task.checkCancellation(); cellar = k; try await prepare(k?.url ?? source, autoplay) } catch is CancellationError {} catch { if !Task.isCancelled { fail(error.localizedDescription) } } }
     }
     /// The film really moves, or waits because you paused it.
-    @MainActor var rolling: Bool { ready && (clock > (begin > 5 ? begin - 2 : 0) + 0.03 && player.timeControlStatus == .playing || player.timeControlStatus == .paused && !playing) }
+    @MainActor var rolling: Bool { ready && !holding && (clock > (begin > 5 ? begin - 2 : 0) + 0.03 && player.timeControlStatus == .playing || player.timeControlStatus == .paused && !playing) }
     /// A film starts out of its page. The trailer or the artwork stands there clear, and the trailer goes on, until the film runs. Only then the lens takes over, so it never waits out of focus. True once the page itself can go.
     @MainActor func arrive(_ page: () -> CGImage?, veil: () -> (CGImage, CGSize, CGSize)?) async -> Bool {
         guard !Motion.calm else { return false }; let name = title, from = Date(); func here() -> Bool { visible && !leaving && title == name && error == nil && !Task.isCancelled }
@@ -183,7 +185,7 @@ final class PlayerModel: ObservableObject {
                     if -began.timeIntervalSinceNow > 30 { throw Failure("Nobody is sharing it right now.") } }
                 if st.state == 2 { throw Failure(s.error) }
                 net.stream = s; meter = Task { @MainActor [weak self] in var got = Int64(-1), moved = Date(); while !Task.isCancelled { guard let self else { return }
-                    let x = s.status; if !self.ready { self.tell(x); if Int64(x.received) != got { got = Int64(x.received); moved = Date() } else if -moved.timeIntervalSinceNow > 30 { self.fail("The people sharing it stopped sending."); return } }; self.net.duration = self.duration
+                    let x = s.status; if !self.poised { if !self.ready { self.tell(x) } else { let d = x.peers == 0 ? "" : (x.peers == 1 ? "1 peer" : "\(x.peers) peers") + (x.speed < 2000 ? "" : "  ·  \(ByteCountFormatter.string(fromByteCount: x.speed, countStyle: .file))/s"); if d != self.detail { self.detail = d } }; if Int64(x.received) != got { got = Int64(x.received); moved = Date() } else if -moved.timeIntervalSinceNow > 30 { self.fail("The people sharing it stopped sending."); return } }; self.net.duration = self.duration
                     self.net.tick(x, busy: self.ready && (self.seeking && !self.nipping || self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate)); self.gather(x.size); self.net.look(at: self.net.aim ?? self.time); self.glance(s, x.size); try? await Task.sleep(for: .milliseconds(self.net.aim != nil || self.net.waiting ? 200 : 500)) } }
                 try await prepare(s.url, autoplay)
             } catch is CancellationError {} catch { if !Task.isCancelled { fail(error.localizedDescription) } }
@@ -208,7 +210,7 @@ final class PlayerModel: ObservableObject {
         if source.hasPrefix("http"), let u = URL(string: source), ["mp4", "m4v", "mov", "m3u8"].contains(u.pathExtension.lowercased()), let asset = await Self.readable(u) {   // Apple's player reads these directly
             try Task.checkCancellation(); let item = AVPlayerItem(asset: asset); item.allowedAudioSpatializationFormats = Taste.stereo ? [] : .monoStereoAndMultichannel; direct = true; Swell.shared.film(item); Task { @MainActor in await offer(item) }
             watch = item.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { if i.status == .readyToPlay { self?.ready = true; self?.duration = i.duration.isNumeric ? i.duration.seconds : 0; self?.measure(i, u) }; if i.status == .failed { self?.fail(i.error?.localizedDescription ?? "Playback failed.") } } }
-            player.replaceCurrentItem(with: item); if begin > 5 { time = begin; await item.seek(to: CMTime(seconds: begin - 2, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }; if autoplay { enter(); player.play() }; pump(); return
+            player.replaceCurrentItem(with: item); if begin > 5 { time = begin; await item.seek(to: CMTime(seconds: begin - 2, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }; if autoplay { gatherFirst(item) }; pump(); return
         }
         let m = try await Media.open(source); let e = Engine(m, limit: stream == nil ? 160 << 20 : 48 << 20); try Task.checkCancellation(); engine = e; listen(e); offer(m)
         let at = begin > 5 && begin < m.duration - 30 ? begin - 2 : 0; if at > 0 { time = at; if let s = stream { net.marks = m.marks; net.duration = m.duration; s.jump(net.byte(at, s.status.size)) } }
@@ -217,7 +219,27 @@ final class PlayerModel: ObservableObject {
         label(m, e)
         Tape.shared.warm(); let item = AVPlayerItem(url: url); item.allowedAudioSpatializationFormats = Taste.stereo ? [] : .monoStereoAndMultichannel; item.preferredForwardBufferDuration = 4   // `pump` asks for more as soon as it runs
         watch = item.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { if i.status == .readyToPlay { self?.ready = true }; if i.status == .failed { self?.fail(i.error?.localizedDescription ?? "Playback failed.") } } }
-        player.replaceCurrentItem(with: item); if autoplay { enter(); player.play() }; pump()
+        player.replaceCurrentItem(with: item); if autoplay { gatherFirst(item) }; pump()
+    }
+    /// How many seconds of the film are here without a gap, counted from now: in the player, and for a torrent also in memory and on the disk.
+    @MainActor private func stock(_ most: Double) -> Double {
+        let t = clock, got = reserve(t); guard let s = stream, got < most else { return got }; let size = s.status.size, n = Int((most - got).rounded(.up)); guard size > 0, n > 0 else { return got }
+        let b = (0...n).map { net.byte(min(duration, t + got + Double($0)), size) }; var edge = b; for i in 1..<edge.count where edge[i] <= edge[i - 1] { edge[i] = edge[i - 1] + 1 }
+        return got + Double(s.have(edge).prefix { $0 > 0.995 }.count)
+    }
+    /// The film begins when its next ten seconds are here, never with less. When it arrives more slowly than it plays, it gathers as much more as the line is too slow, up to half a minute.
+    @MainActor private func gatherFirst(_ item: AVPlayerItem) {
+        holding = true; playing = true; item.preferredForwardBufferDuration = stream == nil ? 12 : 6; let mine = turn, from = Date(); var first: (Date, Double)?
+        Task { @MainActor [weak self] in
+            func here() -> Bool { guard let self else { return false }; return self.turn == mine && self.visible && !self.leaving && self.error == nil && self.player.currentItem === item && self.playing && self.player.timeControlStatus == .paused }
+            while here(), let self { try? await Task.sleep(for: .milliseconds(40)); guard here() else { break }; guard self.ready, item.status == .readyToPlay, self.duration > 0 else { continue }
+                let left = max(0.5, self.duration - self.clock - 1), have = self.stock(min(left, 32)); if first == nil { first = (Date(), have) }; let s = -first!.0.timeIntervalSinceNow, pace = s > 1.5 ? (have - first!.1) / s : 1.2   // seconds of film for every second of waiting
+                let need = min(left, pace >= 1.15 || have >= 31 ? 10 : min(30, 10 + 40 * (1.15 - max(0, pace)))), swift = self.reserve(self.clock)
+                if have >= need - 0.05 || have >= min(left, 10) && -from.timeIntervalSinceNow > 40, swift >= min(left, 2) { if Self.trace { print(String(format: "HOLD goes after %.2f s with %.1f s here (%.1f in the player), pace %.2f", -from.timeIntervalSinceNow, have, swift, pace)) }; break }
+                if s > 0.8 { self.loaded = max(self.loaded, 0.6 + 0.38 * min(1, have / need)); let wait = pace > 0.05 && s > 3 ? (need - have) / pace : -1, w = wait > 57 ? "Ready in about \(Int((wait / 60).rounded(.up))) min" : wait > 12 ? "Ready in about \(Int((wait / 10).rounded(.up)) * 10) seconds" : have > need * 0.7 ? "Almost ready" : "Loading your \(self.thing)"; if self.progress != w, s > 2 || self.progress.isEmpty { self.progress = w } }
+            }
+            guard let self, self.turn == mine, self.player.currentItem === item, !self.leaving else { return }; let go = here(); self.holding = false; if go { self.enter(); self.player.playImmediately(atRate: 1) }
+        }
     }
     /// What the small glass at the top shows when the film stops by itself: the seconds it wants before it goes on, and how many of them are here, also those that are only on their way through the engine.
     @MainActor let cushion = Cushion(); private var needs = 4.0
@@ -284,7 +306,7 @@ final class PlayerModel: ObservableObject {
     }
     @MainActor func close() {
         drop(); Swell.shared.end(); load?.cancel(); meter?.cancel(); player.pause(); player.replaceCurrentItem(with: nil); watch = nil; engine?.stop(); engine = nil; stream?.close(); stream = nil; cellar = nil
-        unnip(); glimpse?.cancel(); glimpsing = -1; voice?.cancel(); voice = nil; resting?.cancel(); resting = nil; base = nil;  Tape.shared.free(0.15); reopening = false; Tape.shared.drop(wind); wind = nil; gone?.finish(); gone = nil; MainActor.assumeIsolated { Diary.shared.end() }; last = nil; next = nil; soon = nil; small = ""; begin = 0; fader.reset(); turn += 1; net.reset(); MainActor.assumeIsolated { cushion.reset() }; visible = false; onStage = false; ready = false; error = nil; time = 0; duration = 0; sound = ""; picture = ""; objects = 0; tray = .none; audios = []; texts = []; found = []; audio = nil; text = nil; looking = false; problem = ""; direct = false; asked = false; swapping = false; groups = [:]; fetch?.cancel(); captions.clear(); captions.shift = 0; progress = ""; detail = ""; loaded = 0; past = nil; left = nil; forget?.cancel(); crop = 0; target = nil; seeking = false; resume = false; player.automaticallyWaitsToMinimizeStalling = true
+        unnip(); glimpse?.cancel(); glimpsing = -1; voice?.cancel(); voice = nil; resting?.cancel(); resting = nil; base = nil;  Tape.shared.free(0.15); reopening = false; Tape.shared.drop(wind); wind = nil; gone?.finish(); gone = nil; MainActor.assumeIsolated { Diary.shared.end() }; last = nil; next = nil; soon = nil; small = ""; begin = 0; fader.reset(); turn += 1; net.reset(); MainActor.assumeIsolated { cushion.reset() }; visible = false; onStage = false; ready = false; holding = false; error = nil; time = 0; duration = 0; sound = ""; picture = ""; objects = 0; tray = .none; audios = []; texts = []; found = []; audio = nil; text = nil; looking = false; problem = ""; direct = false; asked = false; swapping = false; groups = [:]; fetch?.cancel(); captions.clear(); captions.shift = 0; progress = ""; detail = ""; loaded = 0; past = nil; left = nil; forget?.cancel(); crop = 0; target = nil; seeking = false; resume = false; player.automaticallyWaitsToMinimizeStalling = true
     }
     @MainActor func explain(_ s: String, title: String) { close(); visible = true; self.title = title; error = s; Task { @MainActor in try? await Task.sleep(for: .milliseconds(30)); withAnimation(Motion.travel) { onStage = true } } }
     /// Travels back up first, then releases the video.

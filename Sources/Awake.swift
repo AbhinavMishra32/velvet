@@ -9,7 +9,7 @@ import IOKit.pwr_mgt
     private func look(_ p: PlayerModel) {
         if abs(p.clock - at) > 0.01 || !p.visible { at = p.clock; moved = Date() }
         let seen = !NSApp.isHidden && !NSApp.windows.contains { $0.contentView is Stage && $0.isMiniaturized }
-        keep(p.visible && p.error == nil && (p.playing || !p.ready) && seen && -moved.timeIntervalSinceNow < 600)
+        keep(p.visible && p.error == nil && (p.playing || !p.poised) && seen && -moved.timeIntervalSinceNow < 600)
     }
     private func keep(_ on: Bool) {
         if on, held == nil { var id = IOPMAssertionID(0); if IOPMAssertionCreateWithName(kIOPMAssertPreventUserIdleDisplaySleep as CFString, IOPMAssertionLevel(kIOPMAssertionLevelOn), "Playing video" as CFString, &id) == kIOReturnSuccess { held = id } }

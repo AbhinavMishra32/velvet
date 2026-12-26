@@ -15,6 +15,8 @@ final class Sky {
     private var ring = Coil(), goal = Coil(), dawn = Coil(), glow = Coil(), pass: Float = 0, lead: Float = 0, come: Float = 0
     private var fall: Float?                      // the walk back into focus
     private var air = Coil(), breath: Float = 0   // how much the waiting blur breathes, and where in the breath it is
+    private var sway = SIMD4<Float>(1, 0, 0, 1), tempo: Float = 1, count = -1   // no two passes of the light are quite the same
+    private func vary() { guard Int(pass) != count else { return }; count = Int(pass); sway = SIMD4(Float.random(in: 0...1) < 0.35 ? -sway.x : sway.x, .random(in: -0.10...0.10), .random(in: -0.16...0.16), .random(in: 0.92...1.18)); tempo = .random(in: 0.88...1.12) }   // it only changes while the light is outside the picture
     static let sigh: Float = 6.4                  // seconds for one breath
     var back = false       // out of the film, into its page: the light comes from the distance towards you
     var haste: Float = 1   // a film that starts takes less time over it than a far jump
@@ -35,7 +37,7 @@ final class Sky {
     var heavy: Bool { hop || come > 0 || ring.x > 0.66 }
     private func anew() { come = 0 }
     func turn(_ x: Bool, _ now: Date = Date(), way w: Float = 1) { guard x != on else { return }; on = x
-        if x { if over { anew(); ring = Coil(); goal = Coil(); glow = Coil(); air = Coil(); breath = 0; pass = 0; lead = 0; born = now; to = nil; from = nil; at = now } else { lead = min(0.8, max(0, ring.x)) }; came = now; dawn = Coil(); over = false } else { left = now } }
+        if x { if over { anew(); ring = Coil(); goal = Coil(); glow = Coil(); air = Coil(); breath = 0; pass = 0; count = -1; lead = 0; born = now; to = nil; from = nil; at = now } else { lead = min(0.8, max(0, ring.x)) }; came = now; dawn = Coil(); over = false } else { left = now } }
     /// A sharper picture of the same place takes over without a seam, because both are still out of focus. Another place starts anew.
     func see(from a: Vista?, to v: Vista?, _ now: Date = Date()) { if nip { if let a, a !== from { from = a; if to != nil { to = nil; come = 0 } }; if let v, v !== to { to = v }; return }; if from == nil || ring.x < 0.03 { from = a ?? from }; guard v !== to else { return }; if v == nil { if let o = to, come > 0.5 { from = o }; anew() }; if let o = to, let v, come > 0 { if o.part < 1 { return }; v.before = o; v.part = 0 }; to = v }
     /// Once everything is sharp, the film itself is drawn.
@@ -47,8 +49,8 @@ final class Sky {
     }
     /// The film ran out of data by itself. Its picture stays as sharp as it was, and only the light moves: one slow band after the other. When the film goes on, the band that is on its way is finished over the running picture.
     private func glide(_ dt: Float, _ now: Date) -> Beam {
-        if on { done = false }; let next = pass + dt / 5.6; if !on, Int(next) > Int(pass) { done = true }; if !done { pass = next }; glow.ease(done ? 0 : 0.85, 1.1, dt); if !on, done && glow.x < 0.01 || now.timeIntervalSince(left) > 8 { over = true }
-        var b = Beam(); b.time = Float(now.timeIntervalSince(born)); b.had = from == nil ? 0 : 1; b.focus = -0.1; b.pass = pass.truncatingRemainder(dividingBy: 1); b.glow = min(1, max(0, glow.x)); return b
+        if on { done = false }; vary(); let next = pass + dt / (5.6 * tempo); if !on, Int(next) > Int(pass) { done = true }; if !done { pass = next }; glow.ease(done ? 0 : 0.85, 1.1, dt); if !on, done && glow.x < 0.01 || now.timeIntervalSince(left) > 8 { over = true }
+        var b = Beam(); b.time = Float(now.timeIntervalSince(born)); b.had = from == nil ? 0 : 1; b.focus = -0.1; b.pass = pass.truncatingRemainder(dividingBy: 1); b.glow = min(1, max(0, glow.x)); b.sway = sway; return b
     }
     func step(_ now: Date, _ fill: Double, film: Bool = true, slow: Bool = false, clear: Bool = true, thin: Bool = false) -> Beam {   // film: its own frames can be drawn by now
         if dry { let d = Float(min(0.1, max(0, now.timeIntervalSince(at)))); at = now; return glide(d, now) }
@@ -73,11 +75,11 @@ final class Sky {
             pace *= 1 + (aim == 0 ? 1.0 : 0.55) * zone * zone * (3 - 2 * zone)
         }
         goal.ease(aim, hop || aim == lead || fall != nil ? 0.22 : 0.45, dt); ring.ease(goal.x, pace, dt)   // the goal glides too, so even the push on the spring never starts or stops at once
-        let next = pass + dt / Self.loop, end = !on && Int(next) > Int(pass); if !end { pass = next }; glow.pull(hop || end || ring.x > 0.6 ? 0 : 1, 0.6, 1, dt)   // a pass that has begun is finished, also when the film is there
+        vary(); let next = pass + dt / (Self.loop * tempo), end = !on && Int(next) > Int(pass); if !end { pass = next }; glow.pull(hop || end || ring.x > 0.6 ? 0 : 1, 0.6, 1, dt)   // a pass that has begun is finished, also when the film is there
         // Where it has to wait fully out of focus, the blur breathes: it opens and closes a little, slowly. Only the last, softest step of it moves: the lens before it stays exactly as it is, otherwise lamps would jump
         let real = dt / (hop ? 1 : Self.speed * haste), waits = !Motion.calm && aim > 0.5 && ring.x > 0.5 && waited > 1.2
         air.ease(waits ? 1 : 0, waits ? 3.2 : 1.1, real); breath = waits || air.x > 0.01 ? breath + real / Self.sigh : 0; let sigh = min(1, max(0, air.x)) * sin(2 * .pi * breath)
-        var b = Beam(); b.pass = pass.truncatingRemainder(dividingBy: 1); b.glow = min(1, max(0, glow.x)); b.time = Float(now.timeIntervalSince(born)); b.had = from == nil ? 0 : 1; b.here = to == nil ? 0 : here; b.focus = focus; b.breath = sigh
+        var b = Beam(); b.pass = pass.truncatingRemainder(dividingBy: 1); b.glow = min(1, max(0, glow.x)); b.time = Float(now.timeIntervalSince(born)); b.had = from == nil ? 0 : 1; b.here = to == nil ? 0 : here; b.focus = focus; b.breath = sigh; b.sway = sway
         // Let the arriving highlights lead the return of detail. The wave finishes
         // as focus reaches the background, independent of the buffering loop.
         if !hop && !on && to?.exact == true && come > 0.5 && !slow {
