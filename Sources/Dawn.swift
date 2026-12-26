@@ -14,7 +14,7 @@ final class Sky {
     var on = false, at = Date.distantPast, born = Date(), came = Date.distantPast, left = Date.distantPast, hop = false, nip = false; private(set) var from: Vista?, to: Vista?, over = true
     private var ring = Coil(), goal = Coil(), dawn = Coil(), glow = Coil(), pass: Float = 0, lead: Float = 0, come: Float = 0
     private var air = Coil(), breath: Float = 0   // how much the waiting blur breathes, and where in the breath it is
-    static let sigh: Float = 4.6                  // seconds for one breath
+    static let sigh: Float = 6.4                  // seconds for one breath
     var haste: Float = 1   // a film that starts takes less time over it than a far jump
     static let speed: Float = 1.12, loop: Float = 3.4, span = log(Float(15))   // speed: how fast the whole journey runs, the one place to change it · seconds for one pass of the sheen, and how far the ring turns
     var gone: Date { left }
@@ -35,7 +35,7 @@ final class Sky {
     func turn(_ x: Bool, _ now: Date = Date(), way w: Float = 1) { guard x != on else { return }; on = x
         if x { if over { anew(); ring = Coil(); goal = Coil(); glow = Coil(); air = Coil(); breath = 0; pass = 0; lead = 0; born = now; to = nil; from = nil; at = now } else { lead = min(0.8, max(0, ring.x)) }; came = now; dawn = Coil(); over = false } else { left = now } }
     /// A sharper picture of the same place takes over without a seam, because both are still out of focus. Another place starts anew.
-    func see(from a: Vista?, to v: Vista?, _ now: Date = Date()) { if nip { if let a, a !== from { from = a; if to != nil { to = nil; come = 0 } }; if let v, v !== to { to = v }; return }; if from == nil || ring.x < 0.03 { from = a ?? from }; guard v !== to else { return }; if v == nil { if let o = to, come > 0.5 { from = o }; anew() }; to = v }
+    func see(from a: Vista?, to v: Vista?, _ now: Date = Date()) { if nip { if let a, a !== from { from = a; if to != nil { to = nil; come = 0 } }; if let v, v !== to { to = v }; return }; if from == nil || ring.x < 0.03 { from = a ?? from }; guard v !== to else { return }; if v == nil { if let o = to, come > 0.5 { from = o }; anew() }; if let o = to, let v, come > 0 { if o.part < 1 { return }; v.before = o; v.part = 0 }; to = v }
     /// Once everything is sharp, the film itself is drawn.
     var settled: Bool { !on && ring.x < 0.003 && come >= 1 }
     /// A few seconds left or right, inside what is in memory: the lens only blinks. It lets go of the old picture with the key press, has the new one a moment later and is sharp again, while the film is already running. `joined`: macOS plays it by now, so nothing is needed any more.
@@ -46,6 +46,7 @@ final class Sky {
     }
     func step(_ now: Date, _ fill: Double, film: Bool = true, slow: Bool = false, clear: Bool = true, thin: Bool = false) -> Beam {   // film: its own frames can be drawn by now
         let dt = Float(min(0.1, max(0, now.timeIntervalSince(at)))) * (hop || nip ? 1 : Self.speed * haste), waited = Float(now.timeIntervalSince(came)); at = now; if nip { return blink(dt, now, film && clear, thin) }
+        if let to, to.before != nil { to.part = min(1, to.part + dt / (hop ? 0.25 : 0.9)); if to.part >= 1 { to.before = nil } }
         var aim: Float = 0, pace: Float
         func change(_ t: Float) { if ring.x > (hop ? 0.3 : 0.72) || come > 0 { come = min(1, come + dt / t) } }
         // The blur walks from the background towards you at one steady speed, slow enough to follow with the eye: 2.5 s for the whole way while the film loads, half of that once the new scene is there. Only when the nearest thing is reached does it go on into the deep blur
@@ -65,10 +66,10 @@ final class Sky {
         }
         goal.ease(aim, hop || aim == lead ? 0.22 : 0.45, dt); ring.ease(goal.x, pace, dt)   // the goal glides too, so even the push on the spring never starts or stops at once
         let next = pass + dt / Self.loop, end = !on && Int(next) > Int(pass); if !end { pass = next }; glow.pull(hop || end || ring.x > 0.6 ? 0 : 1, 0.6, 1, dt)   // a pass that has begun is finished, also when the film is there
-        // Where it has to wait fully out of focus, the blur breathes: it opens and closes a little, slowly, and the light in it lifts a touch with it
+        // Where it has to wait fully out of focus, the blur breathes: it opens and closes a little, slowly. Only the last, softest step of it moves: the lens before it stays exactly as it is, otherwise lamps would jump
         let real = dt / (hop ? 1 : Self.speed * haste), waits = !Motion.calm && aim > 0.5 && ring.x > 0.5 && waited > 1.2
-        air.ease(waits ? 1 : 0, waits ? 1.6 : 0.7, real); breath = waits || air.x > 0.01 ? breath + real / Self.sigh : 0; let sigh = min(1, max(0, air.x)) * sin(2 * .pi * breath)
-        var b = Beam(); b.pass = pass.truncatingRemainder(dividingBy: 1); b.glow = min(1, max(0, glow.x)); b.time = Float(now.timeIntervalSince(born)); b.had = from == nil ? 0 : 1; b.here = to == nil ? 0 : here; b.focus = ring.x > 0.3 ? focus * (1 + 0.17 * sigh) : focus; b.breath = sigh
+        air.ease(waits ? 1 : 0, waits ? 3.2 : 1.1, real); breath = waits || air.x > 0.01 ? breath + real / Self.sigh : 0; let sigh = min(1, max(0, air.x)) * sin(2 * .pi * breath)
+        var b = Beam(); b.pass = pass.truncatingRemainder(dividingBy: 1); b.glow = min(1, max(0, glow.x)); b.time = Float(now.timeIntervalSince(born)); b.had = from == nil ? 0 : 1; b.here = to == nil ? 0 : here; b.focus = focus; b.breath = sigh
         // Let the arriving highlights lead the return of detail. The wave finishes
         // as focus reaches the background, independent of the buffering loop.
         if !hop && !on && to?.exact == true && come > 0.5 && !slow {
@@ -84,10 +85,22 @@ final class Sky {
     static var still: Beam { var b = Beam(); b.here = 1; b.focus = -0.1; return b }
 }
 
+/// Tests only: draws each frame a second time out of sight and says which ones differ most from the one before, and what had changed.
+final class Jumps { static let on = ProcessInfo.processInfo.environment["TEST_JUMPS"] != nil, shared = Jumps(); private var sheet: MTLTexture?, last: [Float] = [], was = "", all: [(Double, Float, String)] = []; private let t0 = CACurrentMediaTime()
+    func note(_ b: Beam, _ from: Vista?, _ to: Vista?, _ live: [MTLTexture?], _ on: Bool) {
+        let m = Lamp.shared; if sheet == nil { let d = MTLTextureDescriptor.texture2DDescriptor(pixelFormat: .rgba16Float, width: 960, height: 400, mipmapped: true); d.usage = [.renderTarget, .shaderRead]; sheet = m.device.makeTexture(descriptor: d) }
+        guard let sheet, let c = m.queue.makeCommandBuffer(), let o = m.device.makeBuffer(length: 30 * 12 * 8, options: .storageModeShared) else { return }; var b = b; b.size = SIMD2(960, 400); b.frame = SIMD4(0, 0, 960, 400); m.draw(sheet, b, from: from, to: to, live: live, in: c)
+        if let e = c.makeBlitCommandEncoder() { e.generateMipmaps(for: sheet); e.copy(from: sheet, sourceSlice: 0, sourceLevel: 5, sourceOrigin: MTLOrigin(x: 0, y: 0, z: 0), sourceSize: MTLSize(width: 30, height: 12, depth: 1), to: o, destinationOffset: 0, destinationBytesPerRow: 240, destinationBytesPerImage: 240 * 12); e.endEncoding() }
+        func id(_ x: AnyObject?) -> String { x.map { String(UInt(bitPattern: ObjectIdentifier($0).hashValue) % 9973) } ?? "-" }; let at = CACurrentMediaTime() - t0, now = "from \(id(from)) to \(id(to)) depths \(id(from?.depth)) \(id(to?.depth)) live \(live[0] != nil) \(live[1] != nil) lens \(b.focus < 6)", said = String(format: "focus %.2f here %.2f breath %.2f room %.2f glow %.2f on %@", b.focus, b.here, b.breath, b.room, b.glow, on ? "yes" : "no")
+        c.addCompletedHandler { _ in let p = o.contents().assumingMemoryBound(to: Float16.self), g = (0..<30 * 12 * 4).map { Float(p[$0]) }; DispatchQueue.main.async { [self] in if !last.isEmpty { all.append((at, zip(g, last).map { abs($0 - $1) }.max() ?? 0, said + (now != was ? " | CHANGED " + was + " -> " + now : ""))) }; last = g; was = now } }; c.commit()
+    }
+    func tell() { let m = all.map(\.1).sorted(); guard m.count > 9 else { return }; print(String(format: "JUMPS %d frames, usually %.4f, 95%% under %.4f", m.count, m[m.count / 2], m[m.count * 95 / 100])); for x in all.sorted(by: { $0.1 > $1.1 }).prefix(14).sorted(by: { $0.0 < $1.0 }) { print(String(format: "JUMP %.4f at %.2f: ", x.1, x.0) + x.2) }; print("STEPS " + stride(from: 0, to: all.count, by: 30).map { String(format: "%.1f:%.4f", all[$0].0, all[$0..<min(all.count, $0 + 30)].map(\.1).max() ?? 0) }.joined(separator: " ")) }
+}
+
 struct LightView: NSViewRepresentable {
     let net: Signal; let on: Bool, crop: Double, hdr: Bool, high: Bool
     final class Pane: NSView {
-        let sky = Sky(), metal = CAMetalLayer(); weak var net: Signal?; var crop = 0.0, hdr = true, own = true, link: CADisplayLink?, shown = [false, false], cutting = false, at = CMTime.zero, drawn: CIImage?, scene: Vista?, rested = false, moving = false, taken = 0,   // moving: a short skip shows the running film again
+        let sky = Sky(), metal = CAMetalLayer(); weak var net: Signal?; var crop = 0.0, hdr = true, own = true, room = Coil(), link: CADisplayLink?, shown = [false, false], cutting = false, at = CMTime.zero, drawn: CIImage?, scene: Vista?, rested = false, moving = false, taken = 0,   // moving: a short skip shows the running film again
             seen: [(Double, Double)] = [], cost: [Double] = []; static let told = ProcessInfo.processInfo.environment["TEST_LAMP"] != nil
         override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; metal.device = Lamp.shared.device; metal.pixelFormat = .rgba16Float; metal.colorspace = Lamp.space; metal.edrMetadata = .hdr10(minLuminance: 0.005, maxLuminance: 1000, opticalOutputScale: 203); metal.isOpaque = false; metal.framebufferOnly = true; metal.maximumDrawableCount = 2; metal.isHidden = true; layer?.addSublayer(metal) }
         required init?(coder: NSCoder) { fatalError() }
@@ -114,8 +127,8 @@ struct LightView: NSViewRepresentable {
             b.whole = net.pin != nil && net.veil == 0 ? 0 : live[1] != nil && (net.pin != nil || !sky.on) ? 2 : sky.on && from?.exact == true ? 1 : 0; b.own = net.pin != nil || sky.settled ? 1 : 0
             b.size = SIMD2(Float(metal.drawableSize.width), Float(metal.drawableSize.height)); let k = metal.contentsScale, a = net.aspect, hug = abs(bounds.width / bounds.height / a - 1) < 0.005, w = hug ? bounds.width : min(bounds.width, bounds.height * a), h = hug ? bounds.height : w / a
             b.frame = SIMD4(Float((bounds.midX - w / 2) * k), Float((bounds.midY - h / 2) * k), Float(w * k), Float(h * k)); b.aspect = Float(a); b.crop = Float(crop); b.calm = Motion.calm ? 1 : 0
-            b.room = hdr && net.pin == nil ? Float(min(1.6, max(0, (window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1) - 1))) : 0
-            Lamp.shared.draw(d.texture, b, from: from, to: to, live: live, in: c); c.present(d); if Self.told { c.addCompletedHandler { b in let t = (b.gpuEndTime - b.gpuStartTime) * 1000; DispatchQueue.main.async { [weak self] in self?.cost.append(t) } } }; c.commit(); if metal.isHidden { metal.isHidden = false }
+            room.ease(hdr && net.pin == nil ? Float(min(1.6, max(0, (window?.screen?.maximumExtendedDynamicRangeColorComponentValue ?? 1) - 1))) : 0, 1.2, 1 / 60); b.room = net.pin == nil ? max(0, room.x) : 0   // the screen makes room for bright light in steps, the picture must not
+            Lamp.shared.draw(d.texture, b, from: from, to: to, live: live, in: c); if Jumps.on { Jumps.shared.note(b, from, to, live, sky.on) }; c.present(d); if Self.told { c.addCompletedHandler { b in let t = (b.gpuEndTime - b.gpuStartTime) * 1000; DispatchQueue.main.async { [weak self] in self?.cost.append(t) } } }; c.commit(); if metal.isHidden { metal.isHidden = false }
         } }
     }
     func makeNSView(context: Context) -> Pane { let v = Pane(); v.net = net; return v }

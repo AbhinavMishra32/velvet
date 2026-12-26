@@ -15,7 +15,7 @@ final class Preview: ObservableObject {
     @Published private(set) var crop: CGFloat = 1   // cuts off black bars that are part of the video
     @Published var room = CGSize(width: 1280, height: 780)
     let player = AVPlayer()
-    private var work: Task<Void, Never>?, out: AVPlayerItemVideoOutput?, end = 0.0, carried = false, feed: Feed?   // carried: a film is loading in front of it, so it doesn't end
+    private var work: Task<Void, Never>?, out: AVPlayerItemVideoOutput?, end = 0.0, carried = false, feed: Feed?, busy = false   // carried: a film is loading in front of it. busy: it runs, or is on its way
     static var on: Bool { !Motion.calm && UserDefaults.standard.object(forKey: "previews") as? Bool ?? true }
     init() { player.isMuted = true; player.volume = 0; player.actionAtItemEnd = .pause; player.preventsDisplaySleepDuringVideoPlayback = false }
 
@@ -27,32 +27,44 @@ final class Preview: ObservableObject {
 
     /// The film in front of you. Nothing is fetched for films you only pass by.
     @MainActor func want(_ t: Title?, page: Bool) {
-        if let t, t.id == id { if !page, loud { sound(false) }; return }
-        work?.cancel(); let was = id != nil && shown; if loud { sound(false) }; if wide { withAnimation(Motion.travel) { wide = false } }
+        if let t, t.id == id, busy { if !page, loud { sound(false) }; return }
+        work?.cancel(); let back = t != nil && t?.id == id && still != nil, was = id != nil && shown; busy = true;   // back: from the film. Its trailer starts again behind the picture it stopped in
+        if loud { sound(false) }; if wide { withAnimation(Motion.travel) { wide = false } }
         work = Task { @MainActor in
-            if was { await away() }; guard !Task.isCancelled else { return }; clear(); guard let t, Self.on, t.id.hasPrefix("tt") else { return }
+            defer { if !Task.isCancelled { busy = false } }; if !back { if was { await away() }; guard !Task.isCancelled else { return }; clear() }; guard let t, Self.on, t.id.hasPrefix("tt") else { return }
             func rest(_ ms: Int) async -> Bool { try? await Task.sleep(for: .milliseconds(ms)); return !Task.isCancelled }
-            guard await rest(page ? 700 : 1500) else { return }; let links = await Trailers.links(t); guard !Task.isCancelled else { return }
-            for u in links.prefix(3) { if await run(u, t.id) { return }; if Task.isCancelled { return } }
+            guard await rest(page ? 700 : 1500) else { return }; var tries = 0, at: Double?
+            while tries < 10, Self.on {   // a line that drops or a dead link is no reason to stop: the next source goes on from the same place, and after that they are looked up anew
+                let links = await Trailers.links(t); guard !Task.isCancelled else { return }; if let links, links.isEmpty { return }
+                for u in (links ?? []).prefix(4) { let r = await run(u, t.id, at); if Task.isCancelled { return }; if r.off { return }; if let x = r.at { at = x; tries = 0 } }
+                Trailers.forget(t); tries += 1; guard await rest(min(60, 3 * tries) * 1000) else { return }
+            }
+            if still != nil { await away() }
         }
     }
-    @MainActor private func run(_ u: URL, _ t: String) async -> Bool {
-        let it = AVPlayerItem(url: u), o = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]); it.add(o); it.preferredForwardBufferDuration = 12; id = t; out = o; crop = 1
-        player.replaceCurrentItem(with: it); let began = Date(); while it.status == .unknown, -began.timeIntervalSinceNow < 7 { try? await Task.sleep(for: .milliseconds(30)); if Task.isCancelled { return false } }
-        guard it.status == .readyToPlay else { player.replaceCurrentItem(with: nil); return false }
-        let d = it.duration.seconds, from = d > 70 ? 14.0 : d > 40 ? 6 : 0; end = d > 40 ? d - 12 : d   // past the notices at the start, and gone before the credits
-        if from > 0 { await player.seek(to: .init(seconds: from, preferredTimescale: 600), toleranceBefore: .init(seconds: 1.5, preferredTimescale: 600), toleranceAfter: .init(seconds: 1.5, preferredTimescale: 600)) }; guard !Task.isCancelled else { return false }
-        player.playImmediately(atRate: 1); var bars: CGFloat?, at = 0.0
-        for _ in 0..<160 { try? await Task.sleep(for: .milliseconds(40)); if Task.isCancelled { return false }; if it.status == .failed { return false }
-            let l = await Self.look(o); at = l.at; if let k = l.bars { bars = k; if at > from + 0.35 { break } } }   // the first picture with light in it says how much is black border
-        guard !Task.isCancelled, at > 0.02 else { return false }; crop = bars ?? 1; let hue = await colours(o); await pull { self.shown = true; self.tint = hue }; guard !Task.isCancelled else { return true }
-        var more: [CGFloat] = []   // some trailers change their shape on the way. The picture only ever grows, so it never breathes, and it always reaches the top
-        while !Task.isCancelled, at < end || carried || wide && player.rate > 0 { try? await Task.sleep(for: .milliseconds(250)); if it.status == .failed { break }
-            let l = await Self.look(o); if Task.isCancelled { break }; at = l.at; if carried, at >= end - 0.3 || player.rate == 0 && NSApp.occlusionState.contains(.visible) && at > end - 2 { await player.seek(to: .init(seconds: from, preferredTimescale: 600)); player.play(); continue }
+    /// Plays one source for as long as the film is in front of you, over and over. It only comes back when the source gives up (`at`: how far it was) or trailers are turned off.
+    @MainActor private func run(_ u: URL, _ t: String, _ resume: Double?) async -> (off: Bool, at: Double?) {
+        let it = AVPlayerItem(url: u), o = AVPlayerItemVideoOutput(pixelBufferAttributes: [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_420YpCbCr8BiPlanarVideoRange]), no = (off: false, at: Double?.none); it.add(o); it.preferredForwardBufferDuration = 12; id = t; out = o
+        player.replaceCurrentItem(with: it); let began = Date(); while it.status == .unknown, -began.timeIntervalSinceNow < 7 { try? await Task.sleep(for: .milliseconds(30)); if Task.isCancelled { return no } }
+        guard it.status == .readyToPlay else { player.replaceCurrentItem(with: nil); return no }
+        func go(_ s: Double) async { let r = CMTime(seconds: 1.5, preferredTimescale: 600); await player.seek(to: .init(seconds: s, preferredTimescale: 600), toleranceBefore: r, toleranceAfter: r) }
+        let d = it.duration.seconds, from = d > 70 ? 14.0 : d > 40 ? 6 : 0, first = resume.map { $0 < d - 14 ? $0 : from } ?? from; end = !d.isFinite ? .infinity : d > 40 ? d - 12 : d   // past the notices at the start, and round again before the credits
+        if first > 0 { await go(first) }; guard !Task.isCancelled else { return no }
+        player.playImmediately(atRate: 1); var black: CGFloat?, at = 0.0
+        for _ in 0..<160 { try? await Task.sleep(for: .milliseconds(40)); if Task.isCancelled || it.status == .failed { return no }
+            let l = await Self.look(o); at = l.at; if let k = l.bars { black = k; if at > first + 0.35 { break } } }   // the first picture with light in it says how much is black border
+        guard !Task.isCancelled, at > 0.02 else { return no }; let hue = await colours(o); await pull { self.still = nil; self.crop = black ?? 1; self.shown = true; self.tint = hue }; guard !Task.isCancelled else { return no }
+        var more: [CGFloat] = [], last = at, moved = Date(), pushed = false   // some trailers change their shape on the way. The picture only ever grows, so it never breathes, and it always reaches the top
+        while true { try? await Task.sleep(for: .milliseconds(250)); if Task.isCancelled { return no }; if !Self.on { if wide { withAnimation(Motion.travel) { wide = false } }; if loud { sound(false) }; await away(); player.replaceCurrentItem(with: nil); out = nil; return (true, nil) }
+            let l = await Self.look(o); if Task.isCancelled { return no }; at = l.at; let seen = NSApp.occlusionState.contains(.visible); if player.timeControlStatus == .playing && abs(at - last) > 0.05 || !seen { last = at; moved = Date(); pushed = false }
+            if wide ? player.rate == 0 && at > d - 1 : at >= end - 0.3 || player.rate == 0 && at > end - 2 {   // round again, through a short pull of focus
+                if wide { withAnimation(Motion.travel) { wide = false }; sound(false) }; let show = !carried; if show { withAnimation(Motion.blur) { soft = true }; try? await Task.sleep(for: .milliseconds(180)) }
+                if !Task.isCancelled { await go(from); if !Task.isCancelled, seen { player.play() }; try? await Task.sleep(for: .milliseconds(120)) }; if Task.isCancelled { return no }; if show { withAnimation(Motion.focus) { soft = false } }; last = from; moved = Date(); continue }
+            let stuck = -moved.timeIntervalSinceNow; if seen, player.rate == 0 { player.play() }; if stuck > 3, !pushed { pushed = true; player.playImmediately(atRate: 1) }
+            if !carried, it.status == .failed || stuck > 7 { if let g = grab() { still = g } else { await away() }; return (false, max(from, at)) }   // the source gave up: its last picture stays until the next one runs
             if player.rate > 0, l.fresh { if let k = l.bars, k > crop + 0.002 { more.append(k) } else { more = [] }; if more.count >= 3, let k = more.min() { more = []; withAnimation(Motion.travel) { crop = k } } } }
-        if !Task.isCancelled { if wide { withAnimation(Motion.travel) { wide = false } }; if loud { sound(false) }; await away(); player.replaceCurrentItem(with: nil); out = nil }   // over: the artwork again, and it doesn't start anew
-        return true
     }
+    private func grab() -> CGImage? { guard let o = out, case let t = Self.now(o), let b = o.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) ?? o.copyPixelBuffer(forItemTime: t - .init(value: 1, timescale: 12), itemTimeForDisplay: nil) else { return nil }; let i = CIImage(cvPixelBuffer: b); return Self.ci.createCGImage(i, from: i.extent) }
     /// The picture changes while it is nothing but light.
     @MainActor private func pull(_ change: @escaping () -> Void) async { withAnimation(.timingCurve(0.4, 0, 0.8, 1, duration: 0.42)) { soft = true }; try? await Task.sleep(for: .milliseconds(400)); change(); try? await Task.sleep(for: .milliseconds(40)); withAnimation(.spring(response: 0.95, dampingFraction: 1)) { soft = false } }
     @MainActor private func away() async { guard shown else { return }; withAnimation(Motion.blur) { soft = true }; try? await Task.sleep(for: .milliseconds(180)); shown = false; still = nil; tint = nil; withAnimation(Motion.focus) { soft = false }; player.pause() }
@@ -60,9 +72,8 @@ final class Preview: ObservableObject {
     @MainActor private func clear() { carried = false; feed?.stop(); feed = nil; player.pause(); player.replaceCurrentItem(with: nil); out = nil; id = nil; shown = false; still = nil; tint = nil; soft = false; crop = 1 }
     /// The film itself starts now: the trailer stops in its last picture, which the opening carries on from.
     @MainActor func hold() {
-        carried = false; feed?.stop(); feed = nil; work?.cancel(); wide = false; soft = false; loud = false; player.isMuted = true; player.pause(); defer { player.replaceCurrentItem(with: nil); out = nil }
-        guard shown, let o = out, case let t = Self.now(o), let b = o.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: nil) ?? o.copyPixelBuffer(forItemTime: t - .init(value: 1, timescale: 12), itemTimeForDisplay: nil) else { return shown = false }
-        let i = CIImage(cvPixelBuffer: b); still = Self.ci.createCGImage(i, from: i.extent); if still == nil { shown = false }
+        carried = false; feed?.stop(); feed = nil; work?.cancel(); busy = false; wide = false; soft = false; loud = false; player.isMuted = true; player.pause(); defer { player.replaceCurrentItem(with: nil); out = nil }
+        guard shown, still == nil else { return }; still = grab(); if still == nil { shown = false }
     }
     /// A film is on its way: the trailer goes on behind the words until the lens has carried it into the film.
     @MainActor func carry() { guard shown, still == nil, out != nil, player.currentItem != nil else { return hold() }; carried = true; if wide { withAnimation(Motion.travel) { wide = false } } }
@@ -110,8 +121,11 @@ final class Preview: ObservableObject {
 enum Trailers {
     private struct Page: Decodable { struct Meta: Decodable { let links: [Link]? }; struct Link: Decodable { let trailers: String?, provider: String? }; let meta: Meta? }
     private static var known: [String: [URL]] = [:]
-    @MainActor static func links(_ t: Title) async -> [URL] {
-        if let k = known[t.id] { return k }; guard let u = URL(string: "https://trailerio.plaio.cc/meta/\(t.type)/\(t.id).json"), let (d, _) = try? await URLSession.shared.data(from: u), let p = try? JSONDecoder().decode(Page.self, from: d) else { return [] }
+    static func forget(_ t: Title) { known[t.id] = nil }   // links can run out
+    /// Nil when the question itself didn't get through
+    @MainActor static func links(_ t: Title) async -> [URL]? {
+        if let x = ProcessInfo.processInfo.environment["TEST_TRAILER"] { return x.split(separator: ",").compactMap { URL(string: String($0)) } }
+        if let k = known[t.id] { return k }; guard let u = URL(string: "https://trailerio.plaio.cc/meta/\(t.type)/\(t.id).json"), let (d, _) = try? await URLSession.shared.data(from: u), let p = try? JSONDecoder().decode(Page.self, from: d) else { return nil }
         func rank(_ s: String) -> Int { s.contains("media-imdb.com") ? 0 : s.contains("fandango.com") ? s.contains("mezzanine") ? 2 : 1 : s.contains("mubicdn") ? 3 : s.contains("internetvideoarchive") ? 4 : 9 }
         let all = (p.meta?.links ?? []).compactMap(\.trailers).filter { $0.hasPrefix("https://") && rank($0) < 9 }.sorted { rank($0) < rank($1) }.compactMap(URL.init); known[t.id] = all; return all
     }
