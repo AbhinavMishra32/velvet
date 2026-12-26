@@ -77,9 +77,10 @@ struct Spill: NSViewRepresentable {
                     let k = (j * w + i) * 4; out[k] = UInt8(o.x * a * 255 + 0.5); out[k + 1] = UInt8(o.y * a * 255 + 0.5); out[k + 2] = UInt8(o.z * a * 255 + 0.5); out[k + 3] = UInt8(a * 255 + 0.5) } }
             return image(out, w, h)
         }
+        /// It covers the picture completely a few points before that ends, or a bright picture would show its last row as a line.
         nonisolated private static func dusk(_ e: Embers, kind: Kind, high: CGFloat, foot: CGFloat, part: CGFloat, edge: CGFloat) -> CGImage? {
             let w = 64, h = 124, near = e.soft(3), far = e.soft(7), all = Float(Spill.all), rise = Float(Spill.rise), hi = Float(high), fo = Float(foot), pt = Float(min(1, part)), ground = SIMD3<Float>(0.118, 0.114, 0.112); var out = [UInt8](repeating: 0, count: w * h * 4)
-            for j in 0..<h { let d = -rise + (Float(j) + 0.5) / Float(h) * all, v = fold(fo - abs(d) * (d < 0 ? 1 : 0.6) / hi, edge), under = kind == .under, blur = min(1, max(0, (d + 20) / 160)), f = under ? 1 : exp(-max(0, d - 24) / 104) * (1 - ease((d - 110) / 240)), t = min(1, max(0, under ? (d + 88) / 100 : (d + 120) / 150)), a = t * t * t * (t * (t * 6 - 15) + 10) * (kind == .lift ? 1 - ease((d - 24) / 170) : 1)
+            for j in 0..<h { let d = -rise + (Float(j) + 0.5) / Float(h) * all, v = fold(fo - abs(d) * (d < 0 ? 1 : 0.6) / hi, edge), under = kind == .under, blur = min(1, max(0, (d + 20) / 160)), f = under ? 1 : exp(-max(0, d - 24) / 104) * (1 - ease((d - 110) / 240)), t = min(1, max(0, under ? (d + 98) / 86 : (d + 146) / 134)), a = t * t * t * (t * (t * 6 - 15) + 10) * (kind == .lift ? 1 - ease((d - 24) / 170) : 1)
                 for i in 0..<w { let x = 0.5 + ((Float(i) + 0.5) / Float(w) - 0.5) * pt, c = near.at(x, v) * (1 - blur) + far.at(x, v) * blur, o = simd_clamp(ground + (c * (under ? 1 - 0.36 * ease((d + 30) / 190) : 1 - 0.42 * ease((d + 80) / 170)) - ground) * f, SIMD3(repeating: 0), SIMD3(repeating: 1)), k = (j * w + i) * 4; out[k] = UInt8(o.x * a * 255 + 0.5); out[k + 1] = UInt8(o.y * a * 255 + 0.5); out[k + 2] = UInt8(o.z * a * 255 + 0.5); out[k + 3] = UInt8(a * 255 + 0.5) } }
             return image(out, w, h)
         }
