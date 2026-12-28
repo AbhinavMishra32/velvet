@@ -1,0 +1,12 @@
+title=Charade
+alt=Audrey Hepburn in a yellow coat among the columns of the Palais-Royal, in Charade
+credit=The transition shows <a href="https://commons.wikimedia.org/wiki/File:Charade_(Stanley_Donen,_1963).webm">Charade</a> (1963), directed by Stanley Donen, in the public domain in the United States.
+cuts-a=.10 .28 .55
+aim-a=.69
+face-a=.66
+cuts-b=.075 .5 2
+aim-b=.51
+face-b=.72
+start=240
+end=6260
+long=6802

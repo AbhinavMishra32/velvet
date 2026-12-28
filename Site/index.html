@@ -1,0 +1,154 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<title>Velvet</title>
+<meta name="description" content="Velvet is a cinematic media player for Mac, iPhone and iPad, with Dolby Vision, Dolby Atmos, instant trailers and depth-aware transitions.">
+<meta name="theme-color" content="#000000">
+<meta property="og:title" content="Velvet">
+<meta property="og:description" content="The cinematic media player for Mac, iPhone and iPad.">
+<meta property="og:image" content="https://abhinavmishra32.github.io/AtmosCinema/img/card.jpg">
+<meta property="og:url" content="https://abhinavmishra32.github.io/AtmosCinema/">
+<link rel="icon" href="img/icon.png">
+<link rel="stylesheet" href="style.css">
+</head>
+<body>
+<a class="skip" href="#download">Skip to download</a>
+<header class="bar" id="bar">
+  <a class="name" href="#top"><img src="img/icon.png" alt="" width="28" height="28">Velvet</a>
+  <nav><a href="#shift">Transitions</a><a href="#mac">Mac</a><a href="#mobile">iPhone and iPad</a><a href="#sound">Picture and sound</a><a href="#features">Features</a><a href="#install">Install</a></nav>
+  <a class="pill small" href="#download">Download</a>
+</header>
+
+<main id="top">
+<section class="stage" id="stage" aria-label="Velvet">
+  <div class="pin">
+    <img class="still" src="img/sintel.jpg" alt="">
+    <canvas id="lens" role="img" aria-label="A scene from the open film Sintel, seen through a lens whose focus moves as you scroll"></canvas>
+    <div class="shade"></div>
+    <div class="hero" id="hero">
+      <h1>Velvet</h1>
+      <p>The cinematic media player for&nbsp;Mac.</p>
+      <div class="row"><a class="pill" href="#download">Download for Mac</a></div>
+      <small>Free download. Requires macOS 26 or later and Apple silicon.</small>
+    </div>
+    <div class="say" data-from=".27" data-to=".5"><b>Depth engine</b><h2>True depth. Real focus.</h2><p>On-device machine learning understands what’s near and what’s far in a&nbsp;scene.</p></div>
+    <div class="hint" id="hint">Tap anything to focus on it</div>
+  </div>
+</section>
+
+<section class="shift" id="shift" aria-label="Depth-aware transitions" data-cuts-a=".10 .28 .55" data-aim-a=".69" data-face-a=".66" data-cuts-b=".075 .5 2" data-aim-b=".51" data-face-b=".72" data-start="240" data-end="6260" data-long="6802">
+  <div class="pin">
+    <img class="still" src="img/scene-b.jpg" alt="Audrey Hepburn in a yellow coat among the columns of the Palais-Royal, in Charade" loading="lazy">
+    <canvas id="depths" role="img" aria-label="The player and the film come apart into layers. A sheet of light reads how far away everything is, the picture blurs from the back, and the next scene comes into focus."></canvas>
+    <div class="above"></div><div class="shade"></div>
+    <div class="player" id="player" aria-hidden="true">
+      <div class="over"></div>
+      <div class="row1"><strong>Charade</strong><span class="facts"><svg viewBox="0 0 24 24"><rect x="2.5" y="4.5" width="19" height="13" rx="2.5"/><rect x="12" y="11" width="8" height="5" rx="1" fill="currentColor"/></svg><svg viewBox="0 0 24 24"><path d="M5 4.5h14a2.5 2.5 0 0 1 2.5 2.5v7a2.5 2.5 0 0 1-2.5 2.5h-7L7.5 20v-3.5H5A2.5 2.5 0 0 1 2.5 14V7A2.5 2.5 0 0 1 5 4.5zM6.5 9h7M6.5 12.2h4.5M15.5 9h2M13 12.2h4.5"/></svg></span></div>
+      <div class="row2">
+        <svg viewBox="0 0 24 24"><path d="M12 4.5a8 8 0 1 0 8 8M12 4.5 9 2M12 4.5 9 7.2"/><text x="12" y="15.6">10</text></svg>
+        <svg viewBox="0 0 24 24" class="go"><rect x="6" y="4" width="4.2" height="16" rx="1.2"/><rect x="13.8" y="4" width="4.2" height="16" rx="1.2"/></svg>
+        <svg viewBox="0 0 24 24"><path d="M12 4.5a8 8 0 1 1-8 8M12 4.5l3-2.5M12 4.5l3 2.7"/><text x="12" y="15.6">10</text></svg>
+        <span id="clock">4:00</span>
+        <div class="line2"><i id="done"></i><u id="knob"></u><div class="peek" id="peek"><img src="img/scene-b-small.jpg" alt=""></div></div>
+        <span class="faint" id="left">-1:49:22</span>
+      </div>
+    </div>
+    <div class="tell top" data-from="-.1" data-to=".082"><b>Introducing depth-aware transitions</b><h2>Skip ahead.<br>Stay in the film.</h2></div>
+    <div class="tell" data-from=".205" data-to=".30"><h3>It starts with the frame you’re&nbsp;on.</h3><p>The moment you jump, Velvet holds the scene and separates what’s near from what’s far.</p></div>
+    <div class="tell" data-from=".315" data-to=".45"><h3>Every frame, mapped in&nbsp;depth.</h3><p>An on-device model measures the distance of every point in the picture, in real time.</p></div>
+    <div class="tell" data-from=".48" data-to=".62"><h3>Focus falls away, back to&nbsp;front.</h3><p>The background softens first, then everything else, like a cinema lens letting go.</p></div>
+    <div class="tell" data-from=".675" data-to=".795"><h3>The next scene, already&nbsp;understood.</h3><p>As soon as it’s ready, Velvet maps its depth, too.</p></div>
+    <div class="tell last" data-from=".875" data-to=".985"><h2>And you’re&nbsp;there.</h2><p>Focus finds the scene. No loading screen, and no cut to&nbsp;black.</p></div>
+  </div>
+</section>
+
+<section class="mac" id="mac">
+  <div class="pin">
+    <div class="head"><b>Designed for Mac</b><h2>Every film. Front and&nbsp;center.</h2></div>
+    <div class="book" id="book">
+      <div class="lid" id="lid"><div class="panel"><div class="screen">
+        <img src="img/mac-sintel.jpg" alt="Velvet on a Mac: the page of Sintel, with its artwork across the whole window" width="1920" height="1170">
+        <img src="img/mac-tears.jpg" alt="The page of Tears of Steel with its trailer running behind it" width="1920" height="1170" loading="lazy">
+        <img src="img/mac-cosmos.jpg" alt="The page of Cosmos Laundromat" width="1920" height="1170" loading="lazy">
+        </div><i class="notch"></i></div></div>
+      <div class="base"><i></i></div>
+      <div class="floor"></div>
+    </div>
+    <div class="notes" id="notes">
+      <p><b>Edge-to-edge artwork.</b> Every title fills the entire window, with Play right where you need it.</p>
+      <p><b>Trailers that play in place.</b> Pause on a film and its artwork turns into the trailer automatically.</p>
+      <p><b>Everything about the film.</b> Browse clips, cast and crew, ratings, awards and similar titles on one page.</p>
+    </div>
+  </div>
+</section>
+
+<section class="mobile" id="mobile">
+  <div class="head"><b>iPhone and iPad</b><h2>Big-screen feeling. Now&nbsp;handheld.</h2><p>Layouts designed for each device bring the same cinematic artwork and trailers to every&nbsp;screen.</p></div>
+  <div class="hands" id="hands">
+    <div class="pad"><div class="glass"><img src="img/pad-cosmos.jpg" alt="Velvet on iPad: the page of Cosmos Laundromat" loading="lazy" width="1816" height="1264"></div></div>
+    <div class="phone one"><i class="b1"></i><i class="b2"></i><i class="b3"></i><div class="glass"><img src="img/phone-sintel.jpg" alt="Velvet on iPhone: the page of Sintel, with seven minutes left to watch" loading="lazy" width="606" height="1312"><i class="isle"></i></div></div>
+  </div>
+  <div class="turn">
+    <div class="words"><h3>Full screen. Full&nbsp;control.</h3><p>Adjust brightness and playback speed, skip 10 seconds, use Picture in Picture, or send the film to your TV with AirPlay. All from one simple&nbsp;player.</p></div>
+    <div class="phone side"><div class="glass"><img src="img/phone-play.jpg" alt="The player on iPhone, held sideways, playing Tears of Steel" loading="lazy" width="1312" height="606"><i class="isle"></i></div></div>
+  </div>
+</section>
+
+<section class="sound" id="sound">
+  <b>Picture and sound</b>
+  <p class="huge"><span>Dolby Atmos.</span> <span>Dolby Vision.</span> <span>4K HDR.</span></p>
+  <p class="lead">Hardware-accelerated playback brings out every detail in 4K, HDR and Dolby Vision. And Dolby Atmos surrounds you with sound on supported&nbsp;devices.</p>
+</section>
+
+<section class="more" id="features">
+  <h2>Get the highlights.</h2>
+  <dl>
+    <div><dt>Fast start</dt><dd>Playback can begin with about 10 seconds of video ready, while the rest loads in the background.</dd></div>
+    <div><dt>Skip intros and credits</dt><dd>Go straight to the story. Skip recaps, intros and credits with one click, powered by IntroDB and TheIntroDB.</dd></div>
+    <div><dt>Continue Watching</dt><dd>Pick up exactly where you left off, at the same second and in the same version.</dd></div>
+    <div><dt>Verified format badges</dt><dd>Dolby Atmos, Dolby Vision and HDR badges show what’s actually playing, not what’s in the file name.</dd></div>
+    <div><dt>Ask Velvet</dt><dd>Describe what you’re in the mood for and get films to match, with trailers. Requires a ChatGPT account.</dd></div>
+    <div><dt>Private by design</dt><dd>There’s no Velvet account to create, and your watch history is stored on your Mac.</dd></div>
+  </dl>
+</section>
+
+<section class="get" id="download">
+  <img class="icon" src="img/icon.png" alt="The Velvet icon: a curved screen of glass" width="200" height="200">
+  <h2>Get Velvet for&nbsp;Mac.</h2>
+  <a class="pill big" href="download/Velvet.dmg" download>Download for Mac</a>
+  <p class="meta">Version 1.0 · 33 MB · Requires macOS 26 or later and Apple silicon</p>
+</section>
+
+<section class="install" id="install">
+  <h2>Install in three easy&nbsp;steps.</h2>
+  <ol>
+    <li>
+      <div class="pic drag" aria-hidden="true"><div class="win"><u></u><u></u><u></u><div class="move"><img src="img/icon.png" alt=""><svg viewBox="0 0 60 24"><path d="M2 12h52M44 3l10 9-10 9"/></svg><span class="folder"><svg viewBox="0 0 48 48"><path d="M15 34 24 14l9 20M18.5 27h11"/></svg></span></div></div></div>
+      <h3>1. Drag to Applications</h3><p>Open Velvet.dmg, then drag Velvet to the Applications folder.</p>
+    </li>
+    <li>
+      <div class="pic" aria-hidden="true"><div class="alert"><img src="img/icon.png" alt=""><b>“Velvet” Not Opened</b><em>Apple could not verify “Velvet” is free of malware.</em><span>Done</span></div></div>
+      <h3>2. Open Velvet</h3><p>Velvet isn’t notarized by Apple yet, so your Mac shows a warning the first time. Click Done.</p>
+    </li>
+    <li>
+      <div class="pic" aria-hidden="true"><div class="win sets"><u></u><u></u><u></u><strong>Privacy &amp; Security</strong><div class="line"><img src="img/icon.png" alt=""><em>“Velvet” was blocked to protect your Mac.</em><span>Open Anyway</span></div></div></div>
+      <h3>3. Click Open Anyway</h3><p>Go to System Settings &gt; Privacy &amp; Security, scroll down and click Open Anyway. Enter your password to confirm. You only need to do this once.</p>
+    </li>
+  </ol>
+  <div class="next">
+    <div><h3>Add your media</h3><p>Velvet doesn’t include any films or shows. Go to Settings &gt; Add-ons and paste the link to a Stremio-compatible add-on. To play an MKV file from your Mac, open the title’s versions, click More, then Open a File. Only play content you have the right to&nbsp;watch.</p></div>
+    <div><h3>Get Velvet on iPhone and iPad</h3><p>Velvet isn’t available in the App Store yet. For now, it’s installed with Xcode and your own Apple&nbsp;Account.</p></div>
+  </div>
+</section>
+</main>
+
+<footer>
+  <p>Pictures show Velvet with the open films <a href="https://durian.blender.org">Sintel</a>, <a href="https://mango.blender.org">Tears of Steel</a> and <a href="https://gooseberry.blender.org">Cosmos Laundromat</a>, © Blender Foundation, <a href="https://creativecommons.org/licenses/by/4.0/">Creative Commons Attribution</a>. <span id="credit">The transition shows <a href="https://commons.wikimedia.org/wiki/File:Charade_(Stanley_Donen,_1963).webm">Charade</a> (1963), directed by Stanley Donen, in the public domain in the United States.</span> Films aren’t included with Velvet. Device pictures are illustrations.</p>
+  <p>Velvet is an independent project. It isn’t affiliated with Apple, Dolby, OpenAI, Stremio or the Blender Foundation. Mac, iPhone, iPad and AirPlay are trademarks of Apple Inc. Dolby Atmos and Dolby Vision are trademarks of Dolby Laboratories. Dolby Vision, HDR and Dolby Atmos require supported content and a compatible device. Artwork, trailers and film details are provided by third-party services and require an internet connection. Some sounds made with <a href="https://elevenlabs.io">ElevenLabs</a>.</p>
+</footer>
+<script src="velvet.js"></script>
+<script src="shift.js" defer></script>
+</body>
+</html>
