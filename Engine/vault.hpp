@@ -38,28 +38,38 @@ struct Label { std::atomic<int64_t> at{-1}; char word[4] = {};
 
 struct Head { char magic[8] = {'A', 'T', 'M', 'V', 'L', 'T', '0', '1'}; int64_t size = 0, chunk = 0, used = 0, play = 0; };   // play: how far it has been watched
 
+/// How long a part of an MP4 is, by its first 16 bytes. `rest`: what is left of the file.
+inline int64_t box(unsigned char const* h, int64_t rest) { auto n = [&](int a, int k) { uint64_t x = 0; for (int i = 0; i < k; ++i) x = x << 8 | h[a + i]; return x; }; uint64_t s = n(0, 4); if (s == 1) s = n(8, 8); if (s == 0) return rest; return s > uint64_t(1) << 50 ? 0 : int64_t(s); }
+
 struct Film {
 	std::string const path; int64_t const size, chunk; int fd = -1; std::vector<std::atomic<uint32_t>> sum;   // a check sum for each piece that is here, 0 for the others
-	std::atomic<int64_t> used{0}, play{0}; std::atomic<bool> dirty{false}; std::mutex io; std::set<int> coming;
+	std::atomic<int64_t> used{0}, play{0}; std::atomic<bool> dirty{false}; std::atomic<int64_t> lead{0}, tail{0};   // so many bytes at the start and at the end open the film: an MP4 keeps its index in one piece, and that can be long. tail below 0: nobody has looked yet
+	 std::mutex io; std::set<int> coming;
 	Film(std::string p, int64_t s, int64_t c) : path(std::move(p)), size(s), chunk(c), sum(size_t((s + c - 1) / c)) {}
 	~Film() { save(); if (fd >= 0) ::close(fd); }
 	int count() const { return int(sum.size()); }
 	int64_t length(int i) const { return std::min(chunk, size - int64_t(i) * chunk); }
 	bool has(int i) const { return i >= 0 && i < count() && sum[size_t(i)].load(std::memory_order_acquire) != 0; }
+	/// Everything that opens it is here.
+	bool opens() const { if (tail < 0 || !has(0) || !has(count() - 1)) return false; for (int64_t p = 0; p < lead && p < size; p += chunk) if (!has(int(p / chunk))) return false; for (int64_t p = std::max<int64_t>(0, size - tail); p < size; p += chunk) if (!has(int(p / chunk))) return false; return true; }
 	static uint32_t check(char const* d, int64_t n) { uint32_t const c = uint32_t(crc32_z(0, reinterpret_cast<Bytef const*>(d), size_t(n))); return c ? c : 1; }
 	/// A whole piece, checked. One that was damaged is forgotten and will be fetched again.
 	bool load(int i, char* out, bool& lost) { lost = false; uint32_t const want = i >= 0 && i < count() ? sum[size_t(i)].load() : 0; if (!want) return false; int64_t const n = length(i); int64_t done = 0; while (done < n) { ssize_t k = pread(fd, out + done, size_t(n - done), i * chunk + done); if (k <= 0) break; done += k; }
 		if (done == n && check(out, n) == want) return true; uint32_t w = want; if (sum[size_t(i)].compare_exchange_strong(w, 0)) dirty = lost = true; return false; }
 	void save() { if (!dirty.exchange(false)) return; Head h; h.size = size; h.chunk = chunk; h.used = used; h.play = play; std::vector<uint32_t> v(sum.size()); for (size_t i = 0; i < v.size(); ++i) v[i] = sum[i].load();
-		std::string const t = path + ".map.new"; int f = ::open(t.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600); if (f < 0) return; bool ok = write(f, &h, sizeof h) == ssize_t(sizeof h) && write(f, v.data(), v.size() * 4) == ssize_t(v.size() * 4); ::close(f); if (ok) rename(t.c_str(), (path + ".map").c_str()); else unlink(t.c_str()); }
+		std::string const t = path + ".map.new"; int f = ::open(t.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600); if (f < 0) return; bool ok = write(f, &h, sizeof h) == ssize_t(sizeof h) && write(f, v.data(), v.size() * 4) == ssize_t(v.size() * 4); int64_t const ends[2] = {lead, tail}; ok = ok && write(f, ends, sizeof ends) == ssize_t(sizeof ends); ::close(f); if (ok) rename(t.c_str(), (path + ".map").c_str()); else unlink(t.c_str()); }
 };
 using FilmRef = std::shared_ptr<Film>;
 
 struct Vault {
+	std::set<std::string> pins;   // full paths of the films somebody asked to have ready
 	std::mutex m; std::string dir; int64_t most = 0, held = 0; std::map<std::string, FilmRef> films; std::map<std::string, int> open; std::atomic<int64_t> queued{0}; dispatch_queue_t q = dispatch_queue_create("vault", dispatch_queue_attr_make_with_qos_class(DISPATCH_QUEUE_SERIAL, QOS_CLASS_UTILITY, 0)); std::chrono::steady_clock::time_point saved{};
 	static Vault& one() { static Vault* v = new Vault; return *v; }
-	static int64_t const floor = int64_t(4) << 30;   // this much of the disk always stays free
-	int64_t free() const { struct statfs s; return dir.empty() || statfs(dir.c_str(), &s) != 0 ? 0 : int64_t(s.f_bavail) * int64_t(s.f_bsize); }
+	int64_t floor = int64_t(4) << 30;   // this much of the disk always stays free
+	bool lean = false;   // a phone: only the film you are in stays whole
+	mutable std::atomic<int64_t> spare{0}, looked{0};   // asked at most every two seconds: loading would otherwise ask thousands of times a minute
+	int64_t free() const { int64_t const now = std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now().time_since_epoch()).count(); if (looked && now - looked < 2000) return spare; int64_t const x = ask(); spare = x; looked = now; return x; }
+	int64_t ask() const { struct statfs s; return dir.empty() || statfs(dir.c_str(), &s) != 0 ? 0 : int64_t(s.f_bavail) * int64_t(s.f_bsize); }
 	/// `size` 0 turns it off, less than 0 lets it choose: half of what is free, at most 40 GB.
 	int64_t limit() const { int64_t const f = free() + held - floor; int64_t const w = most < 0 ? std::min(int64_t(40) << 30, f / 2) : std::min(most, f); return std::max<int64_t>(0, w); }
 	bool on() const { return !dir.empty() && most != 0; }
@@ -74,26 +84,28 @@ struct Vault {
 	FilmRef read(std::string const& id) {
 		std::string const p = dir + "/" + id; int f = ::open((p + ".map").c_str(), O_RDONLY); if (f < 0) return nullptr; Head h, want; FilmRef r;
 		if (::read(f, &h, sizeof h) == ssize_t(sizeof h) && memcmp(h.magic, want.magic, 8) == 0 && h.size > 0 && h.chunk >= 16384 && h.size / h.chunk < 4000000) { auto x = std::make_shared<Film>(p, h.size, h.chunk); std::vector<uint32_t> v(x->sum.size());
-			if (::read(f, v.data(), v.size() * 4) == ssize_t(v.size() * 4) && (x->fd = ::open((p + ".film").c_str(), O_RDWR)) >= 0) { for (size_t i = 0; i < v.size(); ++i) x->sum[i] = v[i]; x->used = h.used; x->play = h.play; r = x;
+			if (::read(f, v.data(), v.size() * 4) == ssize_t(v.size() * 4) && (x->fd = ::open((p + ".film").c_str(), O_RDWR)) >= 0) { for (size_t i = 0; i < v.size(); ++i) x->sum[i] = v[i]; x->used = h.used; x->play = h.play; r = x; int64_t ends[2]; if (::read(f, ends, sizeof ends) == ssize_t(sizeof ends)) { x->lead = ends[0]; x->tail = ends[1]; } else x->tail = -1;
 				struct stat t; int64_t here = 0; for (int i = 0; i < x->count(); ++i) if (x->has(i)) here += x->length(i); if (fstat(x->fd, &t) == 0 && int64_t(t.st_blocks) * 512 > here + (1 << 20)) for (int i = 0; i < x->count(); ++i) if (!x->has(i)) punch(*x, i); /* written, but the app ended before its map knew */ } }
 		::close(f); return r;
 	}
 	FilmRef enter(std::string const& id, int64_t size, int64_t chunk) {
 		std::lock_guard l(m); if (!on() || size <= 0) return nullptr; auto& f = films[id]; if (f && (f->size != size || f->chunk != chunk)) { forget(f); f = nullptr; }
 		if (!f) { auto x = std::make_shared<Film>(dir + "/" + id, size, chunk); x->fd = ::open((x->path + ".film").c_str(), O_RDWR | O_CREAT, 0600); if (x->fd < 0 || ftruncate(x->fd, ((size + 4095) / 4096) * 4096) != 0) { films.erase(id); return nullptr; } f = x; }
-		f->used = time(nullptr); f->dirty = true; ++open[f->path]; return f;
+		f->used = time(nullptr); f->dirty = true; ++open[f->path]; if (lean) dispatch_async(q, ^{ tidy(); }); return f;
 	}
+	/// Of every other film stays what opens it at once and what comes next where you left it. The one you saw last stays whole until you open another.
+	void tidy() { std::lock_guard l(m); FilmRef last; for (auto& [id, f] : films) if (!last || f->used > last->used) last = f; for (auto& [id, f] : films) if (f != last && !open.count(f->path) && !pins.count(f->path)) { for (int i = 0; i < f->count(); ++i) if (f->has(i) && worth(*f, i).kind <= 2) drop(*f, i); std::lock_guard k(f->io); f->save(); } }
 	void leave(FilmRef const& f) { if (!f) return; std::lock_guard l(m); if (--open[f->path] <= 0) open.erase(f->path); f->used = time(nullptr); f->dirty = true; auto x = f; dispatch_async(q, ^{ std::lock_guard k(x->io); x->save(); }); }
 	void forget(FilmRef const& f) { for (int i = 0; i < f->count(); ++i) if (f->sum[size_t(i)].exchange(0)) held -= f->length(i); f->dirty = false; unlink((f->path + ".film").c_str()); unlink((f->path + ".map").c_str()); unlink((f->path + ".torrent").c_str()); }
 
 	/// How much a piece is worth keeping: a higher class goes later, and within one class what was used longest ago and lies farthest from where you are goes first.
 	struct Worth { int kind; int64_t used, near; bool operator<(Worth const& o) const { return std::tie(kind, used, near) < std::tie(o.kind, o.used, o.near); } };
 	Worth worth(Film const& f, int i) const {
-		int64_t const a = i * f.chunk, z = a + f.length(i), at = f.play, far = std::max<int64_t>(0, a > at ? a - at : at - z), M = 1 << 20; bool const live = open.count(f.path), seen = at > f.size / 100 * 93;
-		if (a < 8 * M || z > f.size - 8 * M) return {seen && !live ? 1 : 5, f.used, -far};   // the start and the index: with them a film opens at once
+		int64_t const a = i * f.chunk, z = a + f.length(i), at = f.play, far = std::max<int64_t>(0, a > at ? a - at : at - z), M = 1 << 20; bool const pin = pins.count(f.path), live = pin || open.count(f.path), seen = at > f.size / 100 * 93;
+		if (a < std::max<int64_t>(8 * M, f.lead) || z > f.size - std::max<int64_t>(8 * M, f.tail)) return {seen && !live ? 1 : 5, f.used, -far};   // the start and the index: with them a film opens at once
 		if (seen && !live) return {0, f.used, -far};   // watched to the end
 		if (z + 48 * M < at) return {live ? 2 : 1, f.used, -far};   // already behind you
-		if (far < 96 * M) return {4, f.used, -far};   // where you go on
+		if (far < (pin ? 1024 : 96) * M) return {4, f.used, -far};   // where you go on
 		return {live ? 3 : 2, f.used, -far}; }
 	/// Makes room for something worth `w`. Says no if everything here is worth more.
 	bool room(int64_t need, Worth w) {
@@ -112,6 +124,10 @@ struct Vault {
 			if (ok) { int64_t done = 0; while (done < n) { ssize_t k = pwrite(x->fd, d + done, size_t(n - done), i * x->chunk + done); if (k <= 0) break; done += k; } if (done == n) { x->sum[size_t(i)].store(Film::check(d, n), std::memory_order_release); x->dirty = true; } else { std::lock_guard l(m); held -= n; } }
 			(void)keep; queued -= n; { std::lock_guard l(x->io); x->coming.erase(i); } auto const now = std::chrono::steady_clock::now(); if (now - saved > std::chrono::seconds(3)) { saved = now; x->save(); } });
 	}
+	/// What is kept of one film.
+	void place(std::string const& id, int64_t at) { std::lock_guard l(m); auto it = films.find(id); if (it == films.end() || !it->second || open.count(it->second->path) || it->second->play == at) return; it->second->play = at; it->second->dirty = true; }
+	bool look(std::string const& id, int64_t at, VaultFilm& o) { std::lock_guard l(m); auto it = films.find(id); if (it == films.end() || !it->second) return false; auto& f = *it->second; o = VaultFilm{}; o.size = f.size; o.play = f.play; for (int i = 0; i < f.count(); ++i) if (f.has(i)) o.here += f.length(i);
+		if (at < 0) at = f.play; at = std::clamp<int64_t>(at, 0, f.size); int i = int(at / f.chunk); while (f.has(i)) ++i; o.run = std::max<int64_t>(0, std::min(f.size, int64_t(i) * f.chunk) - at); o.start = f.opens(); return true; }
 	void clear() { dispatch_sync(q, ^{ std::lock_guard l(m); for (auto it = films.begin(); it != films.end();) if (open.count(it->second->path)) { for (int i = 0; i < it->second->count(); ++i) drop(*it->second, i); ++it; } else { forget(it->second); it = films.erase(it); } }); }
 	void flush() { dispatch_sync(q, ^{ std::vector<FilmRef> v; { std::lock_guard l(m); for (auto& [id, f] : films) v.push_back(f); } for (auto& f : v) { std::lock_guard k(f->io); f->save(); } }); }
 	void trim() { dispatch_async(q, ^{ std::lock_guard l(m); if (held > limit()) room(0, Worth{9, 0, 0}); }); }
@@ -131,10 +147,14 @@ struct Link {
 	}
 	int64_t scrap(int k, int64_t in, std::vector<char>& out) { std::lock_guard l(sm); auto it = scraps.find(k); if (it == scraps.end()) return 0; for (auto& r : it->second.here) if (r.first <= in && in < r.second) { out.assign(it->second.buf->begin() + in, it->second.buf->begin() + r.second); return r.second - in; } return 0; }
 	/// The start and the index are read only in part. Once the film runs, the rest of those few pieces is fetched, so it opens at once next time.
-	void fill() { for (int i = 0; i < 100 && !stop; ++i) usleep(200000); std::vector<int> v; { std::lock_guard l(sm); for (auto& [k, s] : scraps) if (k < 8 || k >= film->count() - 8) v.push_back(k); }
+	void fill() { for (int i = 0; i < 100 && !stop; ++i) usleep(200000); index(); std::vector<int> v; { std::lock_guard l(sm); for (auto& [k, s] : scraps) if (k < 8 || k >= film->count() - 8) v.push_back(k); }
 		for (int k : v) { if (stop) return; if (!film->has(k)) { Pull x{this, -1, k * C, k * C + film->length(k), 0}; x.alone = true; fetch(x); } } }
-	Label label;
-	explicit Link(std::string u) : url(std::move(u)), real(url) {}
+	Label label; struct Pull;
+	explicit Link(std::string u) : url(std::move(u)), real(url), source(url) {}
+	/// Some addresses are only good for a few hours. Once one is refused, whoever opened the film can give another one for the same file, and the player just waits a little.
+	std::string source; int turned = 0; std::atomic<bool> mends{false}, lost{false};
+	void move(std::string u) { std::lock_guard l(m); if (u.empty()) mends = false; else { source = real = std::move(u); ++turned; } lost = false; }
+	bool renewed(int had, Pull& x) { for (int i = 0; i < 300 && !stop && mends; ++i) { { std::lock_guard l(m); if (turned != had) return true; lost = true; } if (x.out >= 0 && gone(x.out)) return false; usleep(100000); } return false; }
 
 	struct Pull { Link* l; int out; int64_t at, end, first; int64_t total = -1; long code = 0; bool probe = false, alone = false; std::string got; };
 	static size_t header(char* d, size_t s, size_t n, void* p) { auto& x = *static_cast<Pull*>(p); std::string h(d, s * n); if (h.rfind("HTTP/", 0) == 0) { x.code = h.size() > 9 ? strtol(h.c_str() + h.find(' ') + 1, nullptr, 10) : 0; x.total = -1; } for (auto& c : h) c = char(tolower(c)); if (h.rfind("content-range:", 0) == 0) if (auto i = h.find('/'); i != std::string::npos) x.total = strtoll(h.c_str() + i + 1, nullptr, 10); return s * n; }
@@ -147,9 +167,22 @@ struct Link {
 			x.at += int64_t(w); done += w; if (!x.alone && x.at % C == 0 && x.l->run(x.at) >= 4) return 0; }   // from here on it is on the disk
 		return x.at >= x.end && done < len ? 0 : len;
 	}
+	std::thread hauling; std::atomic<int64_t> goal{0};
+	/// Fetches a stretch nobody reads yet. What can't be kept is passed over, so it always comes to an end.
+	/// An MP4 keeps its index in one place, at the start or at the end. This finds it and brings it here.
+	std::atomic<bool> sought{false};
+	bool get(int k) { if (film->has(k)) return true; Pull x{this, -1, k * C, k * C + film->length(k), 0}; x.alone = true; fetch(x); for (int i = 0; i < 30 && !film->has(k) && !stop; ++i) usleep(100000); return film->has(k); }
+	void index() { if (!film || film->tail >= 0 || sought.exchange(true)) return; int64_t pos = 0; std::vector<char> b;
+		for (int n = 0; n < 64 && pos + 16 <= size && !stop; ++n) { unsigned char h[16]; for (int i = 0, had = -1; i < 16; ++i) { int const k = int((pos + i) / C); if (k != had) { b.resize(size_t(film->length(k))); if (!get(k) || !Vault::one().load(film, k, b.data())) { sought = false; return; } had = k; } h[i] = (unsigned char)b[size_t((pos + i) % C)]; }
+			int64_t const s = box(h, size - pos); if (s < 8) break; if (memcmp(h + 4, "moov", 4) == 0) { for (int64_t p = pos; p < pos + s && p < size && !stop; p += C) get(int(p / C)); get(int((std::min(size, pos + s) - 1) / C)); if (stop) return; if (pos < size / 2) { film->lead = pos + s; film->tail = 0; } else film->tail = size - pos; film->dirty = true; return; } pos += s; }
+		if (!stop) { film->tail = 0; film->dirty = true; } }
+	void haul(int64_t from, int64_t to) { goal = std::min(to, size); film->play = from; if (hauling.joinable()) return;
+		hauling = std::thread([this, from] { index(); int64_t at = from / C * C; int bad = 0; while (!stop) { if (at >= goal) { usleep(200000); continue; } if (film->has(int(at / C))) { at = (at / C + 1) * C; continue; }
+			Pull x{this, -1, at, std::min<int64_t>(size, goal), at}; bool const ok = fetch(x); if (x.at == at) { if (++bad > 40) return; for (int i = 0; i < (ok ? 5 : 20) && !stop; ++i) usleep(100000); } else bad = 0; at = x.at; } }); }
 	int run(int64_t at) const { int n = 0; if (film) while (n < 4 && film->has(int(at / C) + n)) ++n; if (film && at / C + n >= film->count()) n = n ? 4 : 0; return n; }
-	bool fetch(Pull& x) {
-		std::string u; { std::lock_guard l(m); u = real; } for (int turn = 0; turn < 2 && !stop; ++turn) {
+	bool fetch(Pull& x) { while (!stop) { int had; { std::lock_guard l(m); had = turned; } if (pull(x)) return true; if (!mends || x.code < 400 || !renewed(had, x)) return false; } return false; }
+	bool pull(Pull& x) {
+		std::string u, url; { std::lock_guard l(m); u = real; url = source; } for (int turn = 0; turn < 2 && !stop; ++turn) {
 			CURL* c = curl_easy_init(); if (!c) return false; std::string const range = std::to_string(x.at) + "-" + std::to_string(x.end - 1); x.code = 0;
 			curl_easy_setopt(c, CURLOPT_URL, u.c_str()); curl_easy_setopt(c, CURLOPT_FOLLOWLOCATION, 1L); curl_easy_setopt(c, CURLOPT_MAXREDIRS, 8L); curl_easy_setopt(c, CURLOPT_PROTOCOLS_STR, "http,https"); curl_easy_setopt(c, CURLOPT_REDIR_PROTOCOLS_STR, "http,https"); curl_easy_setopt(c, CURLOPT_RANGE, range.c_str()); curl_easy_setopt(c, CURLOPT_USERAGENT, agent.c_str()); curl_easy_setopt(c, CURLOPT_NOSIGNAL, 1L);
 			curl_easy_setopt(c, CURLOPT_CONNECTTIMEOUT, 15L); curl_easy_setopt(c, CURLOPT_BUFFERSIZE, 262144L); curl_easy_setopt(c, CURLOPT_HEADERFUNCTION, header); curl_easy_setopt(c, CURLOPT_HEADERDATA, &x); curl_easy_setopt(c, CURLOPT_WRITEFUNCTION, body); curl_easy_setopt(c, CURLOPT_WRITEDATA, &x);
@@ -162,7 +195,7 @@ struct Link {
 	/// Asks what is behind the link. False if it can't be read in parts: then the app reads it directly, as before.
 	bool begin() {
 		Pull x{this, -1, 0, 65536, 0}; x.probe = true; if (!fetch(x) || x.total < (4 << 20) || x.got.size() < 65536) return false; size = x.total;
-		unsigned char h[CC_SHA256_DIGEST_LENGTH]; std::string const key = std::to_string(size) + ":" + x.got.substr(0, 65536); CC_SHA256(key.data(), CC_LONG(key.size()), h); char n[45]; for (int i = 0; i < 20; ++i) snprintf(n + 2 * i, 3, "%02x", h[i]); film = Vault::one().enter(std::string("l-") + n, size, C); if (!film) return false;
+		unsigned char h[CC_SHA256_DIGEST_LENGTH]; std::string const key = std::to_string(size) + ":" + x.got.substr(0, 65536); CC_SHA256(key.data(), CC_LONG(key.size()), h); char n[45]; for (int i = 0; i < 20; ++i) snprintf(n + 2 * i, 3, "%02x", h[i]); film = Vault::one().enter(std::string("l-") + n, size, C); if (film && film->tail <= 0 && film->lead <= 0) film->tail = memcmp(x.got.data() + 4, "ftyp", 4) == 0 ? -1 : 0; if (!film) return false;
 		listener = socket(AF_INET, SOCK_STREAM, 0); sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); socklen_t k = sizeof a; if (bind(listener, reinterpret_cast<sockaddr*>(&a), k) != 0 || ::listen(listener, 16) != 0 || getsockname(listener, reinterpret_cast<sockaddr*>(&a), &k) != 0) return false; port = ntohs(a.sin_port);
 		accepting = std::thread([this] { while (!stop) { int s = accept(listener, nullptr, nullptr); if (s < 0) { if (stop) return; usleep(10000); continue; } int one = 1; setsockopt(s, SOL_SOCKET, SO_NOSIGPIPE, &one, sizeof one); std::lock_guard l(m); if (stop) { ::close(s); return; } socks.insert(s); clients.emplace_back([this, s] { serve(s); std::lock_guard k(m); socks.erase(s); ::close(s); }); } }); filling = std::thread([this] { fill(); }); return true;
 	}
@@ -183,11 +216,12 @@ struct Link {
 				if (at - a > (3 << 20) && at < size - (16 << 20)) film->play = at; }   // someone who reads on for a while is the film itself, not a look at its index
 		}
 	}
-	~Link() { { std::lock_guard l(m); stop = true; for (int x : socks) shutdown(x, SHUT_RDWR); } if (listener >= 0) { shutdown(listener, SHUT_RDWR); ::close(listener); } if (accepting.joinable()) accepting.join(); if (filling.joinable()) filling.join(); for (auto& t : clients) t.join(); Vault::one().leave(film); }
+	~Link() { { std::lock_guard l(m); stop = true; for (int x : socks) shutdown(x, SHUT_RDWR); } if (listener >= 0) { shutdown(listener, SHUT_RDWR); ::close(listener); } if (accepting.joinable()) accepting.join(); if (filling.joinable()) filling.join(); if (hauling.joinable()) hauling.join(); for (auto& t : clients) t.join(); Vault::one().leave(film); }
 };
 }
 
 extern "C" void vault_setup(char const* dir, int64_t size) { static std::once_flag f; std::call_once(f, [] { curl_global_init(CURL_GLOBAL_DEFAULT); }); auto& v = vault::Vault::one(); v.setup(dir, size); v.trim(); }
+extern "C" void vault_lean(int64_t floor) { auto& v = vault::Vault::one(); std::lock_guard l(v.m); v.floor = floor; v.lean = true; }
 extern "C" int64_t vault_held(void) { auto& v = vault::Vault::one(); std::lock_guard l(v.m); return v.held; }
 extern "C" int64_t vault_limit(void) { auto& v = vault::Vault::one(); std::lock_guard l(v.m); return v.limit(); }
 extern "C" void vault_flush(void) { vault::Vault::one().flush(); }
@@ -196,4 +230,12 @@ extern "C" void* link_open(char const* url) { auto* l = new vault::Link(url); if
 extern "C" int link_port(void* p) { return static_cast<vault::Link*>(p)->port; }
 extern "C" void link_stats(void* p, int64_t* fetched, int64_t* reused) { auto* l = static_cast<vault::Link*>(p); *fetched = l->fetched; *reused = l->reused; }
 extern "C" void link_label(void* p, int64_t at, char const* word) { static_cast<vault::Link*>(p)->label.set(at, word); }
+extern "C" void vault_place(char const* id, int64_t at) { vault::Vault::one().place(id, at); }
+extern "C" int vault_film(char const* id, int64_t at, VaultFilm* out) { return vault::Vault::one().look(id, at, *out); }
+extern "C" void vault_pin(char const* ids) { auto& v = vault::Vault::one(); std::lock_guard l(v.m); v.pins.clear(); std::string const t = ids; for (size_t i = 0; i < t.size();) { size_t j = t.find('\n', i); if (j == std::string::npos) j = t.size(); if (j > i) v.pins.insert(v.dir + "/" + t.substr(i, j - i)); i = j + 1; } }
+extern "C" void link_key(void* p, char* out, int n) { auto* l = static_cast<vault::Link*>(p); std::string const s = l->film ? l->film->path.substr(l->film->path.rfind('/') + 1) : ""; strlcpy(out, s.c_str(), size_t(n)); }
+extern "C" void link_haul(void* p, int64_t from, int64_t to) { static_cast<vault::Link*>(p)->haul(from, to); }
+extern "C" void link_mends(void* p) { static_cast<vault::Link*>(p)->mends = true; }
+extern "C" int link_lost(void* p) { return static_cast<vault::Link*>(p)->lost; }
+extern "C" void link_move(void* p, char const* url) { static_cast<vault::Link*>(p)->move(url); }
 extern "C" void link_close(void* p) { delete static_cast<vault::Link*>(p); }

@@ -12,6 +12,29 @@ final class Vista {
     func early() -> Vista { Vista(picture: picture, depth: depth, scale: scale, order: order, exact: false, mean: mean, high: high, tint: tint) }
 }
 
+/// The next pictures of the running film, fetched a moment before they are due. Working out how near everything is takes longer than a picture stays, and whatever moves would have left its own outline behind by then. So a picture is only shown together with the distances that were read from it.
+final class Lookout: @unchecked Sendable {
+    struct Shot { let time: Double, picture: CIImage }
+    private let lock = NSLock(); private var shots: [Shot] = [], read: [(time: Double, depth: MTLTexture)] = [], busy = false, early = 0.0, last = -1.0, took = 0.05, turn = 0, scale: Depth.Scale?, shown = -1.0, own = 0, all = 0
+    /// `now`: where the film is as this frame reaches the screen. `at` tells that place for some time later. `make`: what the picture still goes through. Hands out the picture that is due, if it is a new one.
+    func next(_ o: AVPlayerItemVideoOutput, now: Double, at: (Double) -> CMTime, scale s: Depth.Scale? = nil, make: (CVPixelBuffer) -> CIImage) -> CIImage? { lock.lock(); defer { lock.unlock() }
+        guard now.isFinite else { return nil }; if last >= 0, now < last - 0.05 { empty() } else if last >= 0, now > last + 0.5 { read = []; turn += 1 }; last = now;   // after a pause of the app itself the pictures stay: the film hands out each one only once
+        if scale == nil { scale = s }
+        early = min(0.16, early + 0.004); let t = at(early); var due = CMTime.zero   // it gets ahead little by little, so the film never waits for it
+        if t.isNumeric, o.hasNewPixelBuffer(forItemTime: t), let p = o.copyPixelBuffer(forItemTime: t, itemTimeForDisplay: &due) { let d = due.isNumeric ? due.seconds : t.seconds; if shots.last.map({ d > $0.time }) ?? true { shots.append(Shot(time: d, picture: make(p))) } }
+        study(now); guard let k = shots.lastIndex(where: { $0.time <= now + 0.002 }) ?? (shown < 0 && !shots.isEmpty ? 0 : nil) else { return nil }; shots.removeFirst(k); let s = shots[0]; guard s.time != shown else { return nil }; shown = s.time; all += 1; if read.contains(where: { $0.time == s.time }) { own += 1 }; return s.picture
+    }
+    /// The distances of the picture on the screen, or where time was too short, of the one closest to it.
+    var depth: MTLTexture? { lock.withLock { read.min { abs($0.time - shown) < abs($1.time - shown) }?.depth } }
+    var known: Depth.Scale? { lock.withLock { scale } }
+    var told: String { lock.withLock { "\(own) of \(all), read in \(Int(took * 1000)) ms" } }
+    func clear() { lock.withLock { empty() } }
+    /// One picture after the other. A slower chip leaves some out, and always those that would be too late anyway.
+    private func study(_ now: Double) { let newest = read.last?.time ?? -1, open = shots.filter { $0.time > newest }; guard !busy, let s = open.first(where: { $0.time >= now + took }) ?? open.last else { return }; busy = true; var q = scale; let mine = turn, j = Date()
+        DispatchQueue.global(qos: .userInitiated).async { [weak self] in let d = Lamp.shared.depth(s.picture, &q); guard let self else { return }; self.lock.withLock { self.busy = false; self.took += (min(0.3, -j.timeIntervalSinceNow) - self.took) * 0.2; guard mine == self.turn, let d else { return }; self.scale = q; self.read.append((s.time, d)); let newest = s.time; self.read.removeAll { $0.time < self.shown - 0.12 && $0.time != newest } } } }
+    private func empty() { shots = []; read = []; early = 0; last = -1; shown = -1; turn += 1; scale = nil }
+}
+
 /// Everything the light needs to know for one frame. Each value has one job, see `Sky`.
 struct Beam { var size = SIMD2<Float>(1, 1); var time: Float = 0, dusk: Float = 0; var frame = SIMD4<Float>(0, 0, 1, 1), tint = SIMD4<Float>(1, 1, 1, 0)
     var here: Float = 0, light: Float = 0, near: Float = 0, far: Float = 0, dawn: Float = 0, deep: Float = 0, breath: Float = 0, crop: Float = 0, had: Float = 0, calm: Float = 0, aspect: Float = 1.78, veil: Float = 1, room: Float = 0, mean: Float = 0.2, high0: Float = 0.6, high1: Float = 0.9, whole: Float = 0, slideA: Float = 0, slideB: Float = 0, own: Float = 0, move: Float = 0, way: Float = 1, pass: Float = 0, glow: Float = 0, focus: Float = -0.1, lensA: Float = 0, lensB: Float = 0, cropB: Float = 0; var frameB = SIMD4<Float>(), sway = SIMD4<Float>(1, 0, 0, 1) }   // sway: how this pass of the lamp differs from the last one: its side, height, slant and width · frameB, cropB: where the new scene lies, if its film has another shape
@@ -92,9 +115,9 @@ final class Lamp {
     private func lens(_ t: MTLTexture, _ depth: MTLTexture, _ k: Int, _ p: Float, in c: MTLCommandBuffer) -> MTLTexture? {
         guard #available(macOS 27.0, *), p > -0.099, p < 1.7, depth.width > 1, glass.count == 2, let real, let seen, let plane else { return nil }; let W = min(1600, t.width), H = max(2, W * t.height / t.width)
         func keep(_ n: String, _ w: Int, _ h: Int, _ f: MTLPixelFormat = .rgba16Float) -> MTLTexture? { if let s = sheets[n + "\(k)"], s.width == w, s.height == h { return s }; let s = sheet(w, h, f); sheets[n + "\(k)"] = s; return s }
-        guard let a = keep("a", W, H), let b = keep("b", W, H), let d = keep("d", depth.width, depth.height, .r16Float), let o = keep("o", min(1920, t.width), min(1920, t.width) * t.height / t.width) else { return nil }; if let h = held[k], h.0 === t, h.1 === depth, h.2 == frame[k], abs(h.3 - p) < 0.0005 { return o }; held[k] = (t, depth, frame[k], p); var v = SIMD2(p, Float(k))
+        guard let a = keep("a", W, H), let b = keep("b", W, H), let d = keep("d", W / 2, H / 2, .r16Float), let o = keep("o", min(1920, t.width), min(1920, t.width) * t.height / t.width) else { return nil }; if let h = held[k], h.0 === t, h.1 === depth, h.2 == frame[k], abs(h.3 - p) < 0.0005 { return o }; held[k] = (t, depth, frame[k], p); var v = SIMD2(p, Float(k))
         func pass(_ p: MTLRenderPipelineState, _ to: MTLTexture, _ from: [MTLTexture]) { let r = MTLRenderPassDescriptor(); r.colorAttachments[0].texture = to; r.colorAttachments[0].loadAction = .dontCare; r.colorAttachments[0].storeAction = .store; guard let e = c.makeRenderCommandEncoder(descriptor: r) else { return }; e.setRenderPipelineState(p); e.setFragmentBytes(&v, length: 8, index: 0); for (i, x) in from.enumerated() { e.setFragmentTexture(x, index: i) }; e.drawPrimitives(type: .triangle, vertexStart: 0, vertexCount: 3); e.endEncoding() }
-        pass(real, a, [t]); pass(plane, d, [depth]); guard (glass[k] as! CNImageRenderingSession).encodeRender(to: c, sourceRGBA: a, sourceDisparity: d, destinationRGBA: b, fNumber: 1.0, focusDisparity: 1) else { held[k] = nil; return nil }
+        pass(real, a, [t]); pass(plane, d, [depth, t]); guard (glass[k] as! CNImageRenderingSession).encodeRender(to: c, sourceRGBA: a, sourceDisparity: d, destinationRGBA: b, fNumber: 1.0, focusDisparity: 1) else { held[k] = nil; return nil }
         pass(seen, o, [b, t, d]); if let m = c.makeBlitCommandEncoder() { m.generateMipmaps(for: o); m.endEncoding() }; return o
     }
     /// Which parts catch the light when. Every brightness becomes the share of the picture that is darker, so the light passes evenly through a night scene as well as over snow. Then it is spread out, because light doesn't stop at an outline.
@@ -203,37 +226,57 @@ final class Lamp {
         float halo = length(L - s * v) / wide; return float2(fall * faces, air * exp(-1.6 * halo * halo)) * ends; }
     fragment float4 slice(V v [[stage_in]], constant float2& f [[buffer(0)]], texture2d<float> depth [[texture(0)]]) { return float4(depth.sample(smooth, float2(v.uv.x, mix(f.x, f.y, v.uv.y)), level(0)).r, 0, 0, 1); }
     // The distances as Apple's lens gets them: 1 is in focus, less lies behind it, more stands in front. The order matters, because only what is in front may spread over what is sharp
-    fragment float4 plane(V v [[stage_in]], constant float2& f [[buffer(0)]], texture2d<float> depth [[texture(0)]]) {
-        float z = depth.sample(smooth, v.uv, level(0)).r; for (int i = 0; i < 6; ++i) { float a = float(i) * 1.0471976; z += depth.sample(smooth, v.uv + float2(cos(a), sin(a) * 1.9) * 0.0035, level(1)).r; }
-        z /= 7.0; return float4(1.0 + side(z, f.x, f.y) * most(ring(z, f.x, f.y), f.x) / 0.0085, 0, 0, 1); }
+    fragment float4 plane(V v [[stage_in]], constant float2& f [[buffer(0)]], texture2d<float> depth [[texture(0)]], texture2d<float> film [[texture(1)]]) {
+        // the map is coarse and its outline a staircase. So every place asks around for the distance of what has its own colour, and the outline becomes the picture's own
+        float lod = max(0.0, log2(float(film.get_width()) * dfdx(v.uv.x))); float2 e = 1.0 / float2(depth.get_width(), depth.get_height()); float3 c = film.sample(smooth, v.uv, level(lod)).rgb; float z = 0.0, n = 0.0;
+        for (int i = 0; i < 28; ++i) { float a = float(i) * 2.39996323, d = sqrt((float(i) + 0.5) / 28.0); float2 q = v.uv + float2(cos(a), sin(a)) * e * d * 5.0; float3 o = film.sample(smooth, q, level(lod + 0.5)).rgb - c; float w = exp(-34.0 * dot(o, o) - 1.5 * d * d) + 0.002; z += depth.sample(smooth, q, level(0)).r * w; n += w; }
+        z /= n; return float4(1.0 + side(z, f.x, f.y) * most(ring(z, f.x, f.y), f.x) / 0.0085, 0, 0, 1); }
     // Real light has no white: a lamp is many times brighter than the paper beside it, and only the film cuts it off there. `open` gives it that strength back before it goes through the lens, `close` takes it away again. Whatever is not blurred comes out exactly as it went in, and a small lamp opens into a bright disc instead of fading away
     float3 open(float3 c) { return c / (1.0 - 0.94 * saturate(max(c.r, max(c.g, c.b)))); }
     float3 close(float3 c) { float t = max(c.r, max(c.g, c.b)); return t * 0.06 > 1.0 ? c * 0.06 : c / (1.0 + 0.94 * t); }
+    // Only a small lamp may be that much brighter. A window or a sky with the same strength would swell by the whole width of its disc and stand there with a pale band around it. So each place knows how much of what surrounds it is bright, and weighs every light by that: what is one colour stays exactly that colour, whatever the weight
+    float4 weigh(float3 c, float lamp) { float3 o = close(c); float L = 1.0 / (1.0 - 0.94 * saturate(max(o.r, max(o.g, o.b))) * lamp); return float4(o * L, L); }
     // The scene as the lens needs it: its light, and with it how near everything is. The distances are coarse and run a little over every outline, so each place asks its neighbours of the same colour, and where two distances meet it takes one of them and nothing in between, in doubt the nearer one: the lit rim of a person belongs to the person
     fragment float4 pack(V v [[stage_in]], constant Beam& b [[buffer(0)]], texture2d<float> film [[texture(0)]], texture2d<float> depth [[texture(1)]]) {
         float lod = max(0.0, log2(float(film.get_width()) * dfdx(v.uv.x))); float3 c = film.sample(smooth, v.uv, level(lod)).rgb; if (depth.get_width() < 2) return float4(open(max(toReal(c), 0.0)), v.uv.y); if (b.focus > 3.2) return float4(open(max(toReal(c), 0.0)), depth.sample(smooth, v.uv, level(0)).r);   // this deep in the blur no outline is left
         float2 e = 1.0 / float2(depth.get_width(), depth.get_height()); float z = 0.0, w = 0.0, lo = 9.0, hi = -9.0;
         for (int i = 0; i < 12; ++i) { float a = float(i) * 2.39996323, d = sqrt((float(i) + 0.5) / 12.0); float2 q = v.uv + float2(cos(a), sin(a)) * e * d * 3.2; float n = depth.sample(smooth, q, level(0)).r; float3 o = film.sample(smooth, q, level(lod + 0.5)).rgb - c; float g = exp(-60.0 * dot(o, o) - 1.6 * d * d) + 0.0004; z += n * g; w += g; lo = min(lo, n); hi = max(hi, n); }
         z /= w; float span = hi - lo; return float4(open(max(toReal(c), 0.0)), mix(z, lo + span * smoothstep(0.16, 0.56, (z - lo) / max(span, 0.0001)), smoothstep(0.06, 0.16, span))); }
-    // One real lens, for everything a glance can see to be out of focus. Each place in the scene throws a disc of light as large as it is out of focus, and here all the discs that reach this place are added up. So a lamp becomes a disc with a clear edge, what stands sharp in front of a soft background keeps its outline and gives it no glow, and what is soft in front lies thinly over what is behind it
+    // One real lens, for everything a glance can see to be out of focus. Each place in the scene throws a disc of light as large as it is out of focus, and here all the discs that reach this place are added up. So a lamp becomes a disc with a clear edge
+    // Where something stands in front of something else, the two go through the lens one by one. What is in front keeps its size and its edge grows thin, and through that edge shows what is behind it. Of that the film knows nothing, so it is taken from what can be seen beside it. Without this the light behind a person eats the person up
+    // What a real lens does to a disc: towards the edges of the picture its barrel cuts it from two sides, so it narrows like a cat's eye
+    float barrel(float2 o, float2 lean, float ll, float t) { return 1.0 - smoothstep(0.90, 1.08, t * t + ll + 2.0 * abs(dot(o, lean)) * t); }
     fragment float4 thick(V v [[stage_in]], constant Beam& b [[buffer(0)]], constant float& k [[buffer(1)]], texture2d<float> film [[texture(0)]]) {
-        float W = float(film.get_width()), wide = W / float(film.get_height()), dot1 = 0.75 / W, f = b.focus, turn = 0.0047 * (1.0 + 0.055 * b.breath), past = spare(f), wake = 2.5 * 0.72 * smoothstep(-0.10, 0.42, f) * (1.0 - k); float4 own = film.sample(smooth, v.uv, level(0)); float zp = own.a, rp = (max(0.0, 2.5 * toe(f - zp) - past) + wake * toe(zp - f)) * turn, R = rp;
-        if (k < 0.5 && f < 1.0) { float far = 0.0047 * before(1.0, f, k), top = zp; for (int i = 0; i < 14; ++i) { float a = float(i) * 2.39996323, d = sqrt((float(i) + 0.5) / 14.0) * far; top = max(top, film.sample(smooth, v.uv + float2(cos(a), sin(a) * wide) * d, level(3.0)).a); } R = max(R, 0.0047 * before(top, f, k)); }   // something soft in front may reach over here
-        if (R < 0.0010) return float4(0);
-        // What a real lens does to a disc. Towards the edges of the picture its barrel cuts it from two sides, so it narrows like a cat's eye. Behind the focus its rim is brighter than its middle, in front of it softer. And as green meets a little earlier than red and blue, the rim is faintly green behind the focus and faintly magenta in front
-        float px = R * W; int n = int(clamp(px * px * 2.0, 48.0, W > 800.0 ? 104.0 : 64.0));   // a small disc needs fewer samples than a large one to be just as full
-        float lod = max(0.0, log2(R * W * 1.7725 / sqrt(float(n))) - 0.1), over = 0.0; float2 lean = (v.uv - 0.5) * float2(1.0, 1.0 / wide) * 0.62; float ll = dot(lean, lean); float3 s = 0, m = 0;
-        for (int i = 0; i < n; ++i) { float a = float(i) * 2.39996323, d = sqrt((float(i) + 0.5) / float(n)) * R; float2 o = float2(cos(a), sin(a)); float4 c = film.sample(smooth, v.uv + o * float2(1.0, wide) * d, level(lod));
-            float A = max(0.0, 2.5 * toe(f - c.a) - past), B = wake * toe(c.a - f), rs = (A + B) * turn, back = saturate((zp - c.a - 0.02) * 14.0), re = max(mix(rs, min(rs, rp), back), dot1), cov = saturate((re - d) / (0.05 * re + 0.7 * dot1) + 0.5); if (cov <= 0.0) continue;
-            float t = d / re, near = (B - A) / max(A + B, 0.00001), w = cov * min(R * R / (re * re), 60.0), out = t * t + ll + 2.0 * abs(dot(o, lean)) * t;   // the farther of the two edges of the barrel
-            w *= (1.0 - smoothstep(0.90, 1.08, out)) * max(0.0, 1.0 - 0.9 * near * (t * t - 0.5));
-            float rim = 0.5 * smoothstep(0.88, 0.97, t), g = 1.0 - rim * saturate(-near); float3 q = w * float3(g, 1.0 - rim * saturate(near), g); s += c.rgb * q; m += q; over += w * step(zp + 0.02, c.a) * step(rp, rs); }
-        float full = smoothstep(0.0016, 0.0038, rp); return float4(m.g > 0.0001 ? close(s / m) : close(own.rgb), max(full, k < 0.5 ? saturate(over / float(n) * 1.15) * smoothstep(0.0016, 0.0038, R) : 0.0)); }
+        float W = float(film.get_width()), wide = W / float(film.get_height()), dot1 = 0.75 / W, f = b.focus, turn = 0.0047 * (1.0 + 0.055 * b.breath), past = spare(f), wake = 2.5 * 0.72 * smoothstep(-0.10, 0.42, f) * (1.0 - k); float4 own = film.sample(smooth, v.uv, level(0));
+        #define disc(z) ((max(0.0, 2.5 * toe(f - (z)) - past) + wake * toe((z) - f)) * turn)
+        float zp = own.a, rp = disc(zp), reach = max(rp, max(disc(1.0), disc(0.0))) * 1.3, lo = zp, hi = zp;
+        if (reach * W > 0.7) { float l = max(0.0, log2(reach * W * 0.16)); for (int i = 0; i < 18; ++i) { float a = float(i) * 2.39996323, d = sqrt((float(i) + 0.5) / 18.0) * reach; float z = film.sample(smooth, v.uv + float2(cos(a), sin(a) * wide) * d, level(l)).a; lo = min(lo, z); hi = max(hi, z); } }
+        // Two things go through the lens one by one only where one stands clearly in front of the other. A window and its frame are at almost the same distance: there the light simply mixes, or the frame would stand as a second outline in the glow of the window
+        float mid = 0.5 * (lo + hi), dl = disc(lo), dh = disc(hi), apart = smoothstep(0.12, 0.30, hi - lo); bool two = apart > 0.004, ahead = two && zp > mid; float Rf = two ? dh : 0.0, R = max(rp, max(dl, dh)); if (two && !ahead) R = mix(R, max(dl, 0.00001), apart);
+        if (max(R, Rf) < 0.0010) return float4(0);
+        float2 lean = (v.uv - 0.5) * float2(1.0, 1.0 / wide) * 0.62; float ll = dot(lean, lean);
+        // What lies behind. Behind the focus the rim of a disc is brighter than its middle, in front of it softer. And as green meets a little earlier than red and blue, the rim is faintly green behind the focus and faintly magenta in front
+        float px = R * W; int n = int(clamp(px * px * 2.0, 48.0, W > 800.0 ? 104.0 : 64.0)); if (two) n = n * 5 / 8;   // a small disc needs fewer samples than a large one to be just as full, and where two things share the lens each gets by with less
+        float lod = max(0.0, log2(px * 1.7725 / sqrt(float(n))) - 0.1); float3 s = 0, m = 0;
+        float lamp = 0.0; { float l = max(0.0, log2(max(R, Rf) * W * 0.8)), b = 0.0; for (int i = 0; i < 6; ++i) { float a = float(i) * 1.0471976; float3 c = film.sample(smooth, v.uv + float2(cos(a), sin(a) * wide) * max(R, Rf) * 1.1, level(l)).rgb; b += max(c.r, max(c.g, c.b)); } lamp = 1.0 - smoothstep(0.45, 2.2, b / 6.0); }
+        if (R >= 0.0010) for (int i = 0; i < n; ++i) { float a = float(i) * 2.39996323, d = sqrt((float(i) + 0.5) / float(n)) * R; float2 o = float2(cos(a), sin(a)); float4 c = film.sample(smooth, v.uv + o * float2(1.0, wide) * d, level(lod));
+            float only = two ? 1.0 - apart * smoothstep(mid - 0.03, mid + 0.03, c.a) : 1.0; if (only <= 0.0) continue; float A = max(0.0, 2.5 * toe(f - c.a) - past), B = wake * toe(c.a - f), rs = (A + B) * turn, re = max(ahead ? mix(rs, max(rs, R), apart) : rs, dot1), cov = saturate((re - d) / (0.05 * re + 0.7 * dot1) + 0.5); if (cov <= 0.0) continue;
+            float t = d / re, near = (B - A) / max(A + B, 0.00001), w = only * cov * min(R * R / (re * re), 60.0) * barrel(o, lean, ll, t) * max(0.0, 1.0 - 0.9 * near * (t * t - 0.5));
+            float rim = 0.5 * smoothstep(0.88, 0.97, t), g = 1.0 - rim * saturate(-near); float3 q = w * float3(g, 1.0 - rim * saturate(near), g); float4 e = weigh(c.rgb, lamp); s += e.rgb * q; m += e.a * q; }
+        float3 col = m.g > 0.0001 ? s / m : close(own.rgb); float over = 0.0;
+        if (two && Rf < 0.0010) over = ahead ? apart : 0.0;
+        if (two && Rf >= 0.0010) {   // what stands in front, and how much of the lens it covers
+            float py = Rf * W; int e = int(clamp(py * py * 2.0, 24.0, W > 800.0 ? 96.0 : 56.0)); float l = max(0.0, log2(py * 1.7725 / sqrt(float(e))) - 0.9), all = 0.0, sum = 0.0, pure = 0.0; float3 u = 0;
+            for (int i = 0; i < e; ++i) { float a = float(i) * 2.39996323 + 1.1, d = sqrt((float(i) + 0.5) / float(e)) * Rf; float2 o = float2(cos(a), sin(a)); all += barrel(o, lean, ll, d / Rf); float4 c = film.sample(smooth, v.uv + o * float2(1.0, wide) * d, level(l));
+                float only = smoothstep(mid - 0.03, mid + 0.03, c.a); if (only <= 0.0) continue; float re = max(disc(c.a), dot1), cov = saturate((re - d) / (0.05 * re + 0.7 * dot1) + 0.5), w = only * cov * min(Rf * Rf / (re * re), 60.0) * barrel(o, lean, ll, d / re); sum += w; w *= smoothstep(mid, mix(mid, hi, 0.7), c.a) + 0.002; float4 g = weigh(c.rgb, lamp); u += g.rgb * w; pure += g.a * w; }   // its colour is told only by what lies wholly on it, or the light beside it would come along
+            over = saturate(sum / max(all, 0.001) * 1.02) * apart; if (m.g <= 0.0001 && ahead) over = 1.0; if (sum > 0.0001) col = mix(col, u / max(pure, 0.0000001), over); }   // laid over each other in the film's own light: with the strength lamps have in here, a plain bright sky would shine right through a person
+        else if (over > 0.0) col = mix(col, close(own.rgb), over);
+        return float4(col, max(smoothstep(0.0016, 0.0038, rp), over * smoothstep(0.0016, 0.0038, Rf))); }
     // Between the samples of a wide disc are gaps, and a lamp would show them as a honeycomb. A second, small disc as wide as those gaps closes them, and the edge stays clear
     fragment float4 fill(V v [[stage_in]], constant Beam& b [[buffer(0)]], constant float& k [[buffer(1)]], texture2d<float> film [[texture(0)]], texture2d<float> scene [[texture(1)]]) {
         float4 own = film.sample(smooth, v.uv, level(0)); float r = ring(scene.sample(smooth, v.uv, level(0)).a, b.focus, k) * (film.get_width() > 800 ? 0.150 : 0.185), wide = float(film.get_width()) / float(film.get_height()); if (r * float(film.get_width()) < 0.6) return float4(toSeen(own.rgb), own.a); float3 s = 0; float n = 0;
-        for (int i = 0; i < 20; ++i) { float a = float(i) * 2.39996323 + 0.9, d = sqrt((float(i) + 0.5) / 20.0) * r; float4 c = film.sample(smooth, v.uv + float2(cos(a), sin(a) * wide) * d, level(0)); float w = saturate(1.0 - 2.0 * abs(c.a - own.a)) + 0.0001; s += open(max(c.rgb, 0.0)) * w; n += w; }
-        return float4(toSeen(close(s / n)), own.a); }
+        for (int i = 0; i < 20; ++i) { float a = float(i) * 2.39996323 + 0.9, d = sqrt((float(i) + 0.5) / 20.0) * r; float4 c = film.sample(smooth, v.uv + float2(cos(a), sin(a) * wide) * d, level(0)); float w = saturate(1.0 - 2.0 * abs(c.a - own.a)) + 0.0001; float L = 1.0 + 2.0 * saturate(max(c.r, max(c.g, c.b))); s += max(c.rgb, 0.0) * w * L; n += w * L; }
+        return float4(toSeen(s / n), own.a); }
     // Bright lamps glow a little inside the glass: most of it close by, a trace of it far out
     fragment float4 halo(V v [[stage_in]], texture2d<float> scene [[texture(0)]]) { float wide = float(scene.get_width()) / float(scene.get_height()), n = 0.0; float3 s = 0;
         for (int i = 0; i < 40; ++i) { float a = float(i) * 2.39996323, e = (float(i) + 0.5) / 40.0, w = exp(-3.2 * e); s += max(scene.sample(smooth, v.uv + float2(cos(a), sin(a) * wide) * 0.11 * e * e, level(mix(2.0, 5.0, e))).rgb - 0.9, 0.0) * w; n += w; }
@@ -242,8 +285,14 @@ final class Lamp {
     fragment float4 real(V v [[stage_in]], texture2d<float> t [[texture(0)]]) { return float4(toReal(t.sample(smooth, v.uv, level(max(0.0, log2(float(t.get_width()) / 1600.0)))).rgb), 1); }
     fragment float4 seen(V v [[stage_in]], constant float2& f [[buffer(0)]], texture2d<float> soft [[texture(0)]], texture2d<float> own [[texture(1)]], texture2d<float> depth [[texture(2)]]) {
         float off = abs(1.0 - depth.sample(smooth, v.uv, level(0)).r), wide = float(own.get_width()) / float(own.get_height());
+        // From something in front to what lies behind it the distance passes through the focus. That is no place in focus: only where everything around it is sharp too is it taken from the film, or a thin line of it would stand around every figure
+        float2 e = 1.0 / float2(depth.get_width(), depth.get_height()); for (int i = 0; i < 10; ++i) { float a = float(i) * 2.39996323, d = sqrt((float(i) + 0.5) / 10.0) * 3.0; off = max(off, abs(1.0 - depth.sample(smooth, v.uv + float2(cos(a), sin(a)) * e * d, level(0)).r)); }
         for (int i = 0; i < 12; ++i) { float a = float(i) * 2.39996323, d = sqrt((float(i) + 0.5) / 12.0); off = max(off, depth.sample(smooth, v.uv + float2(cos(a), sin(a) * wide) * d * 0.0085, level(0)).r - 1.0 - d); }   // the soft edge of something in front lies over what is sharp behind it
-        return float4(mix(own.sample(smooth, v.uv, level(0)).rgb, toSeen(soft.sample(smooth, v.uv, level(0)).rgb), smoothstep(0.0, 0.08, off)), 1); }
+        return float4(mix(own.sample(smooth, v.uv, level(0)).rgb, toSeen(soft.sample(smooth, v.uv, level(0)).rgb), smoothstep(0.0, 0.15, off)), 1); }
+    // The deep blur ends where a figure begins, and that border is a staircase. Up to there Apple's lens draws the outline, clean and round, so ours comes in a little way off it and nobody sees where
+    float4 rim(texture2d<float> t, float2 uv) { float4 c = t.sample(smooth, uv, level(0)); float wide = float(t.get_width()) / float(t.get_height()), sum = 0.0, top = c.a;
+        for (int i = 0; i < 16; ++i) { float a = float(i) * 2.39996323, d = sqrt((float(i) + 0.5) / 16.0) * 0.0042, x = t.sample(smooth, uv + float2(cos(a), sin(a) * wide) * d, level(0)).a; sum += x; top = max(top, x); }
+        c.a = top < 0.002 ? 0.0 : min(c.a, smoothstep(0.55, 0.98, sum / (16.0 * top))); return c; }
     fragment float4 scene(V v [[stage_in]], constant Beam& b [[buffer(0)]], texture2d<float> filmA [[texture(0)]], texture2d<float> filmB [[texture(1)]], texture2d<float> orderA [[texture(2)]], texture2d<float> orderB [[texture(3)]], texture2d<float> depthA [[texture(4)]], texture2d<float> depthB [[texture(5)]], texture2d<float> ownA [[texture(6)]], texture2d<float> ownB [[texture(7)]], texture2d<float> softA [[texture(8)]], texture2d<float> softB [[texture(9)]], texture2d<float> thickA [[texture(10)]], texture2d<float> thickB [[texture(11)]], texture2d<float> haloA [[texture(12)]], texture2d<float> haloB [[texture(13)]]) {
         // Two films can have two shapes. Each scene keeps its own, so neither is ever stretched into the other's
         bool other = b.frameB.z > 0.0; float4 place2 = other ? b.frameB : b.frame; float2 q = (v.uv * b.size - b.frame.xy) / b.frame.zw, p2 = (v.uv * b.size - place2.xy) / place2.zw;
@@ -260,12 +309,12 @@ final class Lamp {
         }
         if (had > 0.5 && turned < 0.995) {
             float gone = defocus(za, b.focus, 0.0);
-            float4 t = thickA.sample(smooth, uv, level(0));
+            float4 t = b.lensA > 0.5 ? rim(thickA, uv) : thickA.sample(smooth, uv, level(0));
             col = mix(filmA.sample(smooth, uv, level(0)).rgb, t.rgb, t.a) * inA;
             cover = max(smoothstep(0.0, 0.02, gone), min(1.0, b.glow * 3.0));
         }
         if (turned > 0.001) {
-            float4 t = thickB.sample(smooth, ub, level(0));
+            float4 t = b.lensB > 0.5 ? rim(thickB, ub) : thickB.sample(smooth, ub, level(0));
             float3 c = mix(filmB.sample(smooth, ub, level(0)).rgb, t.rgb, t.a) * inB;
             if (cover > 0.001) {
                 // Use the lens's already diffuse light. A bounded bias preserves

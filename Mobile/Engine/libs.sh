@@ -1,0 +1,19 @@
+#!/bin/bash
+# Builds OpenSSL, libtorrent and FFmpeg's libraries for the mobile app. usage: libs.sh preview|ios
+# preview: the iPhone app running on the Mac, needs no Xcode. ios: a real iPhone or iPad, needs Xcode 27.
+set -o pipefail; K=${1:-preview}; HERE=$(cd "$(dirname "$0")" && pwd); ROOT=$(cd "$HERE/../.." && pwd); R=${OUT:-/Volumes/T7_MAC/solinext/ios_dev}; S=$R/src; W=$R/engine/$K; J=${J:-6}
+if [ $K = ios ]; then export DEVELOPER_DIR=${DEVELOPER_DIR:-/Volumes/T7_MAC/Applications/Xcode-27.3.app/Contents/Developer}; SDK=$(xcrun --sdk iphoneos --show-sdk-path) || exit 1; CL=$(xcrun --sdk iphoneos -f clang); T="-target arm64-apple-ios27.0 -isysroot $SDK"
+else SDK=$(ls -d /Library/Developer/CommandLineTools/SDKs/MacOSX27*.sdk | tail -1); CL=/Library/Developer/CommandLineTools/usr/bin/clang; T="-target arm64-apple-ios27.0-macabi -isysroot $SDK -isystem $SDK/System/iOSSupport/usr/include -iframework $SDK/System/iOSSupport/System/Library/Frameworks"; fi
+mkdir -p $W/{lib,obj,include,openssl,ffmpeg}; export CL T W ROOT
+ssl() { [ -f $W/lib/libssl.a ] && return; cd $W/openssl && CC="$CL $T" perl $S/openssl/openssl-4.1.1/Configure darwin64-arm64-cc no-shared no-tests no-apps no-docs no-async no-module no-legacy --prefix=$W/ssl --openssldir=/etc/ssl > configure.log 2>&1 && nice make -j$J build_libs > make.log 2>&1 || { echo "openssl FAILED"; grep -iE 'error' configure.log make.log | head -8; tail -4 make.log; return 1; }
+  cp libssl.a libcrypto.a $W/lib/; cp -R $S/openssl/openssl-4.1.1/include/openssl $W/include/; cp include/openssl/*.h $W/include/openssl/; echo "openssl ok"; }
+one() { o="$W/obj/$(echo "$1" | tr / _).o"; [ "$o" -nt "$1" ] && exit 0; $CL++ $T $(sed 's/-mmacosx-version-min=[0-9.]*//' "$ROOT/Engine/flags") -w -DTORRENT_BUILDING_LIBRARY -DBOOST_EXCEPTION_DISABLE -DBOOST_ASIO_HAS_STD_CHRONO -Iinclude -Ideps/try_signal -I$W/include -I/opt/homebrew/opt/boost/include -c "$1" -o "$o" 2>> $W/torrent.err || echo "$1" >> $W/torrent.failed; }; export -f one
+torrent() { cd $S/libtorrent/libtorrent-rasterbar-2.1.3 || return 1; grep -q evict_piece src/torrent.cpp || patch -p1 < $ROOT/Engine/libtorrent.patch > $S/libtorrent/patch.log || { echo "patch FAILED"; cat $S/libtorrent/patch.log; return 1; }
+  : > $W/torrent.err; : > $W/torrent.failed; ls $(ls src/*.cpp | grep -vE 'rtc_|websocket_stream') src/kademlia/*.cpp src/ed25519/*.cpp deps/try_signal/signal_error_code.cpp deps/try_signal/try_signal.cpp | nice xargs -P $J -I{} bash -c 'one "$1"' _ {}
+  [ -s $W/torrent.failed ] && { echo "libtorrent FAILED"; cat $W/torrent.failed | head; grep error: $W/torrent.err | head -12; return 1; }; rm -f $W/lib/libtorrent-ac.a; ar rcs $W/lib/libtorrent-ac.a $W/obj/*.o 2>/dev/null; echo "libtorrent ok"; }
+av() { [ -f $W/lib/libavformat.a ] && return; cd $W/ffmpeg && $S/ffmpeg/ffmpeg-8.0.1/configure --prefix=$W/av --enable-cross-compile --target-os=darwin --arch=arm64 --cc="$CL" --extra-cflags="$T" --extra-ldflags="$T" --enable-pic --disable-everything --disable-autodetect --disable-doc --disable-debug --disable-programs --disable-avdevice --disable-avfilter --disable-swscale --enable-zlib \
+   --enable-protocol=file,pipe,http,tcp --enable-demuxer=matroska,mov,mpegts,srt,ass --enable-muxer=segment,mp4,mov,webvtt,srt,null --enable-parser=hevc,h264,ac3,aac,dca,mlp,opus,flac --enable-decoder=hevc,h264,eac3,ac3,aac,alac,dca,truehd,flac,opus,subrip,srt,ass,ssa,mov_text --enable-encoder=webvtt,srt,subrip --enable-bsf=hevc_mp4toannexb,h264_mp4toannexb,aac_adtstoasc,extract_extradata > configure.log 2>&1 \
+   && nice make -j$J > make.log 2>&1 && make install > install.log 2>&1 || { echo "ffmpeg FAILED"; tail -5 configure.log; grep -E 'error' make.log | head -8; return 1; }
+  cp $W/av/lib/*.a $W/lib/; cp -R $W/av/include/* $W/include/; echo "ffmpeg ok"; }
+if [ -n "$ONLY" ]; then $ONLY; exit; fi
+av & A=$!; ssl && torrent; B=$?; wait $A && [ $B = 0 ] && echo "ALL OK ($K)" && ls -la $W/lib

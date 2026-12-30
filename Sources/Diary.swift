@@ -26,7 +26,7 @@ final class Diary: ObservableObject {
     static let shared = Diary()
     @Published private(set) var visits: [Visit] = [] { didSet { let c = Calendar.current; days = Dictionary(grouping: visits) { c.startOfDay(for: $0.ended) }.map { Day(id: $0.key, visits: $0.value) }.sorted { $0.id > $1.id } } }   // newest first
     @Published private(set) var days: [Day] = []
-    private var now: Visit?, who: (title: Title, episode: Episode?)?, written = Date.distantPast; private weak var kept: CGImage?
+    private(set) var who: (title: Title, episode: Episode?)?; private var now: Visit?, written = Date.distantPast; private weak var kept: CGImage?
     private static let test = ProcessInfo.processInfo.environment["TEST_HISTORY"]; static let off = test == nil && ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil
     static let room = test.map { URL(fileURLWithPath: $0) } ?? FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/AtmosCinema/history")
     private static let desk = DispatchQueue(label: "diary", qos: .utility)
@@ -44,10 +44,10 @@ final class Diary: ObservableObject {
     }
     // MARK: keeping it
     /// Play says who is coming on.
-    @MainActor func begin(_ t: Title, _ e: Episode?) { end(); who = (Browser.shared?.coming.first { $0.id == t.id }?.show ?? t, e) }
+    @MainActor func begin(_ t: Title, _ e: Episode?) { end(); who = (Browser.shared?.coming.first { $0.id == t.id }?.show ?? t, e); Later.shared.watched(e?.id ?? t.id) }
     /// Called about every two seconds while a film runs.
     @MainActor func mark(_ l: Last, long: Double, picture: CGImage?) {
-        guard !Self.off, keeps, long > 0 else { return }
+        if long > 0 { Later.shared.reached(l) }; guard !Self.off, keeps, long > 0 else { return }
         if now?.last.key != l.key { end(quietly: true); let old = visits.first { $0.last.key == l.key }
             if var v = old, -v.ended.timeIntervalSinceNow < 900 { v.last = l; now = v }   // a short break is still the same sitting
             else if let w = who ?? old.map({ ($0.title, $0.episode) }) { now = Visit(title: w.title, episode: w.episode, last: l) } else { return } }

@@ -4,6 +4,10 @@ import SwiftUI
 /// What the download is doing. Separate from the player, so live numbers redraw only the views that show them.
 @MainActor final class Signal: ObservableObject {
     @Published var peers = 0
+    @Published var house = ""             // the debrid service it plays from, empty for peers
+    @Published var aside = ""             // why it isn't that service, though you have one
+    @Published var saved: Int64 = 0       // of a film from a server: what came over the line so far
+    private var count: (Int64, Date)?
     @Published var speed: Int64 = 0
     @Published var history = [Double](repeating: 0, count: 14)
     @Published var track: [Float] = []    // how much of the film is in memory, start to end
@@ -55,7 +59,7 @@ import SwiftUI
     var reel: Reel?, aspect = 16.0 / 9
     var marks: [(Double, Int)] = [], duration = 0.0; weak var stream: Torrent?; private var late = 0
     static let span = 120.0; nonisolated static let count = 40
-    func reset() { peers = 0; speed = 0; history = .init(repeating: 0, count: 14); track = []; cells = []; next = []; aim = nil; waiting = false; dry = false; lamp = false; gliding = false; recall = false; start = false; back = false; landed = false; turned = 0; focus = 0; old = nil; fill = 0; held = 0; marks = []; duration = 0; stream = nil; late = 0; reel?.stop(); reel = nil; still = nil; seen = []; travelling = false; blink = false; relay?.stop(); relay = nil; joined = false; left = nil; ahead = nil; near = false; slow = false; untap() }
+    func reset() { house = ""; aside = ""; saved = 0; count = nil; peers = 0; speed = 0; history = .init(repeating: 0, count: 14); track = []; cells = []; next = []; aim = nil; waiting = false; dry = false; lamp = false; gliding = false; recall = false; start = false; back = false; landed = false; turned = 0; focus = 0; old = nil; fill = 0; held = 0; marks = []; duration = 0; stream = nil; late = 0; reel?.stop(); reel = nil; still = nil; seen = []; travelling = false; blink = false; relay?.stop(); relay = nil; joined = false; left = nil; ahead = nil; near = false; slow = false; untap() }
     /// Where a moment sits in the file. MKV seek points give exact positions; other files use an even spread.
     func byte(_ t: Double, _ size: Int64) -> Int64 {
         let t = min(max(t, 0), duration); guard duration > 0 else { return 0 }
@@ -78,6 +82,9 @@ import SwiftUI
     func tick(_ st: StreamStatus, busy: Bool) {
         peers = Int(st.peers); speed = st.speed; held = st.held; history = Array(history.dropFirst()) + [Double(st.speed)]; stall(busy)
     }
+    /// The same numbers for a film from a server, twice a second at most.
+    func served(_ k: Kept?) { guard let k else { return }; let n = k.stats.fetched, now = Date(); guard let (m, at) = count, n >= m else { count = (n, now); return }; let d = now.timeIntervalSince(at); guard d > 0.45 else { return }
+        count = (n, now); speed = Int64(Double(n - m) / d); saved = n; history = Array(history.dropFirst()) + [Double(speed)] }
     func stall(_ busy: Bool) {
         guard !pinned else { return }; late = busy ? late + 1 : 0; let w = late > 1; if w != waiting { fill = 0; if w, !travelling { dry = !lit || gliding; stalled?() }; waiting = w; if !w, dry { dry = false }; if !w, lamp { lamp = false } }
     }
@@ -153,12 +160,14 @@ struct Pulse: View {
 /// What the network is doing, opened from its button. The wave is the last seven seconds.
 struct NetPanel: View {
     @ObservedObject var net: Signal
+    static func high(_ n: Signal) -> CGFloat { n.house.isEmpty ? n.aside.isEmpty ? 218 : n.aside.count > 44 ? 250 : 236 : 186 }
     var body: some View {
         let top = max(net.history.max() ?? 1, 200_000)
         VStack(alignment: .leading, spacing: 0) {
-            Text("Download").font(.system(size: 15, weight: .bold)).padding(.bottom, 14)
+            HStack(spacing: 6) { if !net.house.isEmpty { Image(systemName: "bolt.fill").font(.system(size: 12, weight: .bold)) }; Text(net.house.isEmpty ? "From Peers" : "From \(net.house)").font(.system(size: 15, weight: .bold)) }.padding(.bottom, net.aside.isEmpty ? 14 : 3)
+            if !net.aside.isEmpty { Text(net.aside).font(.system(size: 12)).foregroundStyle(.white.opacity(0.65)).fixedSize(horizontal: false, vertical: true).padding(.bottom, 12) }
             HStack(alignment: .bottom, spacing: 6) { ForEach(net.history.indices, id: \.self) { i in Capsule().fill(.white.opacity(0.35 + 0.6 * Double(i) / 13)).frame(maxWidth: .infinity).frame(height: 4 + 32 * net.history[i] / top) } }.frame(height: 36, alignment: .bottom).animation(Motion.small, value: net.history).padding(.bottom, 12)
-            line("Speed", net.rate); line("Peers", "\(net.peers)"); line("In memory", ByteCountFormatter.string(fromByteCount: net.held, countStyle: .memory))
+            line("Speed", !net.house.isEmpty && net.speed < 1000 ? "Loaded ahead" : net.rate); if net.house.isEmpty { line("Peers", "\(net.peers)"); line("In memory", ByteCountFormatter.string(fromByteCount: net.held, countStyle: .memory)) } else { line("Received", net.saved < 1000 ? "Already on This Mac" : ByteCountFormatter.string(fromByteCount: net.saved, countStyle: .file)) }
         }.padding(20).frame(maxHeight: .infinity, alignment: .top).accessibilityElement(children: .combine)
     }
     func line(_ a: String, _ b: String) -> some View { HStack { Text(a); Spacer(); Text(b).monospacedDigit().foregroundStyle(.white.opacity(0.75)) }.font(.system(size: 14, weight: .medium)).frame(height: 32) }

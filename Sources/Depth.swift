@@ -2,6 +2,7 @@ import CoreImage
 import Vision
 import CoreML
 import MetalKit
+import VideoToolbox
 
 /// How near every spot of a picture is, for every frame of the running film. Apple's small depth model runs on the Neural Engine, about 26 ms a frame on an M2, so the graphics chip stays free for the picture. Nothing leaves this Mac.
 final class Depth {
@@ -28,10 +29,17 @@ final class Depth {
         guard CVPixelBufferGetPixelFormatType(b) == kCVPixelFormatType_32BGRA else { return [] }; CVPixelBufferLockBaseAddress(b, .readOnly); defer { CVPixelBufferUnlockBaseAddress(b, .readOnly) }; guard let p = CVPixelBufferGetBaseAddress(b)?.assumingMemoryBound(to: UInt8.self) else { return [] }; let w = CVPixelBufferGetWidth(b), h = CVPixelBufferGetHeight(b), row = CVPixelBufferGetBytesPerRow(b)
         var t = [Float](repeating: 0, count: 48), n: Float = 0; for y in stride(from: 4, to: h, by: 11) { for x in stride(from: 4, to: w, by: 11) { let o = y * row + x * 4; for c in 0..<3 { t[c * 16 + Int(p[o + c]) / 16] += 1 }; n += 3 } }; return t.map { $0 / max(1, n) }
     }
+    /// A film's own frame is made small without the graphics chip. During a change that one is busy with the lens, and waiting for it took longer than the model itself.
+    private var shrink: VTPixelTransferSession?
+    private func small(_ i: CIImage, _ to: CVPixelBuffer) -> Bool {
+        guard let p = i.pixelBuffer, i.extent.width == CGFloat(CVPixelBufferGetWidth(p)), i.extent.height == CGFloat(CVPixelBufferGetHeight(p)) else { return false }
+        if shrink == nil { VTPixelTransferSessionCreate(allocator: nil, pixelTransferSessionOut: &shrink); if let s = shrink { VTSessionSetProperty(s, key: kVTPixelTransferPropertyKey_ScalingMode, value: kVTScalingMode_Normal); VTSessionSetProperty(s, key: kVTPixelTransferPropertyKey_DestinationColorPrimaries, value: kCVImageBufferColorPrimaries_ITU_R_709_2); VTSessionSetProperty(s, key: kVTPixelTransferPropertyKey_DestinationTransferFunction, value: kCVImageBufferTransferFunction_ITU_R_709_2) } }
+        guard let shrink else { return false }; return VTPixelTransferSessionTransferImage(shrink, from: p, to: to) == noErr
+    }
     /// 1 is near, 0 far away, spread out so the light passes evenly through a close-up as well as a landscape.
     func map(_ i: CIImage, _ ci: CIContext, _ device: MTLDevice, _ queue: MTLCommandQueue, _ scale: inout Scale?) -> MTLTexture? {
         guard let m = lock.withLock({ model }), let pool else { return nil }; one.lock(); defer { one.unlock() }; let j = Date(); var b: CVPixelBuffer?; CVPixelBufferPoolCreatePixelBuffer(nil, pool, &b); guard let b else { return nil }; let e = i.extent, (w, h) = size
-        ci.render(i.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)).transformed(by: CGAffineTransform(scaleX: CGFloat(w) / e.width, y: CGFloat(h) / e.height), highQualityDownsample: true), to: b, bounds: CGRect(x: 0, y: 0, width: w, height: h), colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!)
+        if !small(i, b) { ci.render(i.transformed(by: CGAffineTransform(translationX: -e.minX, y: -e.minY)).transformed(by: CGAffineTransform(scaleX: CGFloat(w) / e.width, y: CGFloat(h) / e.height), highQualityDownsample: true), to: b, bounds: CGRect(x: 0, y: 0, width: w, height: h), colorSpace: CGColorSpace(name: CGColorSpace.sRGB)!) }
         guard let f = try? MLDictionaryFeatureProvider(dictionary: [input: MLFeatureValue(pixelBuffer: b)]), let r = try? m.prediction(from: f), let d = r.featureValue(for: output)?.imageBufferValue else { return nil }
         CVPixelBufferLockBaseAddress(d, .readOnly); defer { CVPixelBufferUnlockBaseAddress(d, .readOnly) }; let W = CVPixelBufferGetWidth(d), H = CVPixelBufferGetHeight(d), row = CVPixelBufferGetBytesPerRow(d) / 2; guard CVPixelBufferGetPixelFormatType(d) == kCVPixelFormatType_OneComponent16Half, let p = CVPixelBufferGetBaseAddress(d)?.assumingMemoryBound(to: Float16.self) else { return nil }
         var few: [Float] = []; few.reserveCapacity(W * H / 49 + 64); for y in stride(from: 3, to: H, by: 7) { for x in stride(from: 3, to: W, by: 7) { few.append(Float(p[y * row + x])) } }; few.sort(); let lo = few[few.count * 2 / 100], hi = max(few[few.count * 98 / 100], lo + 0.02), n = 128; let tones = Self.tones(b); if let o = scale?.tones, !o.isEmpty, !tones.isEmpty, zip(o, tones).reduce(0, { $0 + abs($1.0 - $1.1) }) > 0.55 { scale = nil; if Self.told { print("depth: the film cut to another shot") } }; var s = scale ?? Scale(lo: lo, hi: hi, rank: []); s.tones = tones; let look = s.count % 8 == 0; s.count += 1; s.lo += (lo - s.lo) * 0.25; s.hi += (hi - s.hi) * 0.25

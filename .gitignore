@@ -1,2 +1,9 @@
 build/
 .DS_Store
+xcuserdata/
+.claude/
+
+# stock sounds: they may ship inside the app, but not as loose files
+Resources/score/
+# large test films
+Demo/*.mkv

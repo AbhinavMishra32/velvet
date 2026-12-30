@@ -27,19 +27,44 @@ int64_t stream_read(void *s, int64_t pos, int64_t length, char *out);
 void stream_room(void *s, int64_t capacity);
 /// Sends these four letters at this place of the file instead of what is there.
 void stream_label(void *s, int64_t at, const char *word);
+/// How many bytes in a row are here from this place on, in memory or on the disk.
+int64_t stream_run(void *s, int64_t pos);
+/// The same, but only what is on the disk and stays when this is closed.
+int64_t stream_kept(void *s, int64_t pos);
+/// 1 if everything that opens the film is here: its start, its end, and all of the index of an MP4.
+int stream_opens(void *s);
+/// Nobody watches yet: load this many bytes from `pos` on, further than usual if the disk has room. Negative `pos`: as usual again.
+void stream_want(void *s, int64_t pos, int64_t bytes);
+/// The name under which the vault keeps this film. Empty if it doesn't.
+void stream_key(void *s, char *out, int n);
 void stream_close(void *s);
 
 /// The films kept on this Mac. `size` in bytes: 0 off, below 0 chosen by itself.
 void vault_setup(const char *dir, int64_t size);
+void vault_lean(int64_t floor);
 int64_t vault_held(void);
 int64_t vault_limit(void);
 void vault_clear(void);
 void vault_flush(void);
+/// What is kept of one film. `run`: bytes in a row from `at` on (below 0: from where it was left). `start`: what opens it at once is here.
+typedef struct { int64_t size, here, play, run; int start; } VaultFilm;
+int vault_film(const char *id, int64_t at, VaultFilm *out);
+/// Where somebody will go on with a film: what lies ahead of it is what is worth keeping. Nothing happens while it is open.
+void vault_place(const char *id, int64_t at);
+/// Films somebody asked to have ready, one name per line: they go last.
+void vault_pin(const char *ids);
 /// Reads a link through the kept films. Null if the link can't be read in parts. May take as long as the source needs to answer.
 void *link_open(const char *url);
 int link_port(void *l);
 void link_stats(void *l, int64_t *fetched, int64_t *reused);
 void link_label(void *l, int64_t at, const char *word);
+void link_key(void *l, char *out, int n);
+/// Loads this stretch without anybody reading it.
+void link_haul(void *l, int64_t from, int64_t to);
+/// For addresses that run out: `link_lost` says that this one was refused, and `link_move` gives a new one for the same file. An empty one: there is none, so reading fails.
+void link_mends(void *l);
+int link_lost(void *l);
+void link_move(void *l, const char *url);
 void link_close(void *l);
 #ifdef __cplusplus
 }

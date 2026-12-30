@@ -76,10 +76,9 @@ extension EnvironmentValues { var honour: Honour? { get { self[HonourKey.self] }
 
 /// What a film is worth: what the critics say, what everybody says, and what it has won. One line, all in the same measure.
 struct Worth: View {
-    let imdb: String, film: Wiki.Film?, prizes: [Honour]
+    let all: [Rating], prizes: [Honour]
     var body: some View { ScrollView(.horizontal) { HStack(alignment: .top, spacing: 54) {
-        if let f = film?.fresh { mark("Tomatometer", film?.reviews.map { "\($0.formatted()) reviews" } ?? "") { Tomato(fresh: f, high: 27); Text("\(f)%") }.transition(.settle) }
-        if !imdb.isEmpty { mark("IMDb", "out of 10") { Text(imdb) } }
+        ForEach(all) { r in mark(r.name, r.note) { if r.of == .critics { Tomato(fresh: Int(r.value.dropLast()) ?? 0, high: 27) } else if r.of == .crowd { Image(systemName: "popcorn.fill").font(.system(size: 21)) }; Text(r.value) }.transition(.settle) }
         ForEach(prizes) { Wreath(h: $0, ink: Paper.ink, even: true).transition(.settle) }
     }.padding(.horizontal, Page.side) }.scrollIndicators(.never).frame(height: 88, alignment: .top) }
     /// The same three lines as a prize: what it is, how much, and out of what.

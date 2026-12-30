@@ -24,7 +24,7 @@ final class PlayerModel: ObservableObject {
     /// Says what a starting torrent is doing, and only ever moves forward. The amount needed is estimated from the size: both ends of the file and the first seconds.
     @MainActor private func tell(_ s: StreamStatus) {
         let need = Double(4 << 20) + Double(s.size) / 7200 * 10, part = s.state == 0 ? min(0.06, Double(s.peers) * 0.01) : 0.08 + 0.9 * (1 - exp(-1.5 * Double(s.received) / max(need, 1))); if part > loaded { loaded = part }
-        let words = loaded > 0.74 ? "Almost ready" : loaded > 0.1 ? "Loading your \(thing)" : "Connecting"
+        let words = loaded > 0.74 ? "Almost ready" : loaded > 0.1 && (s.state != 0 || beside.isEmpty) ? "Loading your \(thing)" : beside.isEmpty ? "Connecting" : "\(beside), using peers"
         let small = s.peers == 0 ? "" : (s.peers == 1 ? "1 peer" : "\(s.peers) peers") + (s.speed < 2000 ? "" : "  ·  \(ByteCountFormatter.string(fromByteCount: s.speed, countStyle: .file))/s")
         if words != progress { progress = words }; if small != detail { detail = small }
     }
@@ -67,6 +67,8 @@ final class PlayerModel: ObservableObject {
         }
     }
     /// Whether this film has more than stereo, and more than standard brightness, to switch off.
+    /// TrueHD or DTS, when the track you hear is one.
+    var pack: String { Seal.of(audios.first { $0.id == audio }?.codec ?? "") }
     var roomy: Bool { direct ? sound != "Stereo" && sound != "Mono" : (audios.first { $0.id == audio }.map { $0.atmos || $0.channels > 2 } ?? false) }
     var bright: Bool { picture.contains("HDR") || picture.contains("HLG") || picture.contains("Dolby Vision") }
     /// Atmos or stereo, for the film that is playing. macOS changes over within a fifth of a second while the picture keeps running.
@@ -136,9 +138,13 @@ final class PlayerModel: ObservableObject {
     @MainActor private func stage(_ t: String) { let keep = onStage; close(); visible = true; title = t; leaving = false; if keep || show.on { onStage = true; return }; Task { @MainActor in try? await Task.sleep(for: .milliseconds(30)); withAnimation(Motion.travel) { onStage = true } } }
     @MainActor func open(_ source: String, title: String, autoplay: Bool = true, at: Double = 0) {
         stage(title); begin = at; if !show.on { recall() }; loaded = 0.12; let began = Date(); Task { @MainActor [weak self] in try? await Task.sleep(for: .seconds(1)); if let self, !self.ready, self.error == nil, self.stream == nil, self.visible, self.progress.isEmpty, -began.timeIntervalSinceNow < 2 { self.progress = "Opening your \(self.thing)" } }   // words only when it takes a moment
-        meter = Task { @MainActor [weak self] in while !Task.isCancelled { guard let self else { return }; self.net.stall(self.ready && (self.seeking && !self.nipping || self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate)); self.gather(0); try? await Task.sleep(for: .milliseconds(self.net.waiting ? 200 : 400)) } }
-        load = Task { @MainActor in do { let k = await Kept.open(source); try Task.checkCancellation(); cellar = k; try await prepare(k?.url ?? source, autoplay) } catch is CancellationError {} catch { if !Task.isCancelled { fail(error.localizedDescription) } } }
+        heed()
+        load = Task { @MainActor in do { try await feed(source, autoplay) } catch is CancellationError {} catch { if !Task.isCancelled { fail(error.localizedDescription) } } }
     }
+    /// A film behind an address, through what is kept of it here. `name`: what else it is known by, where the address changes every time.
+    @MainActor private func feed(_ source: String, _ autoplay: Bool, as name: String? = nil, again: (@Sendable () async -> String?)? = nil) async throws { let k = await Kept.open(source, again: again); try Task.checkCancellation(); cellar = k; if let k { Later.remember(name ?? source, k.key) }; try await prepare(k?.url ?? source, autoplay) }
+    /// A film from a server tells nothing about people, only whether it waits.
+    @MainActor private func heed() { meter = Task { @MainActor [weak self] in while !Task.isCancelled { guard let self else { return }; self.net.stall(self.ready && (self.seeking && !self.nipping || self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate)); self.gather(0); self.net.served(self.cellar); try? await Task.sleep(for: .milliseconds(self.net.waiting ? 200 : 400)) } } }
     /// The film really moves, or waits because you paused it.
     @MainActor var rolling: Bool { ready && !holding && (clock > (begin > 5 ? begin - 2 : 0) + 0.03 && player.timeControlStatus == .playing || player.timeControlStatus == .paused && !playing) }
     /// A film starts out of its page. The trailer or the artwork stands there clear, and the trailer goes on, until the film runs. Only then the lens takes over, so it never waits out of focus. True once the page itself can go.
@@ -147,11 +153,14 @@ final class PlayerModel: ObservableObject {
         while here(), !rolling { try? await Task.sleep(for: .milliseconds(15)) }
         let t = Date(); while here(), let v = NSApp.windows.first(where: { $0.contentView is Stage })?.contentView?.bounds, -t.timeIntervalSinceNow < 0.8, abs(v.width / max(1, v.height) / net.aspect - 1) > 0.01 { try? await Task.sleep(for: .milliseconds(20)) }   // the window takes the film's shape first
         guard here(), !seeking else { return false }; let a = net.aspect; var old: Vista?
+        if Self.trace { print("START trailer moving", Preview.shared.moving, "veil", veil() != nil, Preview.shared.told) }
         if Preview.shared.moving, let (v, size, full) = veil(), let f = Preview.shared.scene(v, size, full, a) {
-            let w = Date(); while here(), f.now == nil, -w.timeIntervalSinceNow < 0.3 { try? await Task.sleep(for: .milliseconds(5)) }
+            let w = Date(); while here(), f.now == nil, -w.timeIntervalSinceNow < 0.3 { try? await Task.sleep(for: .milliseconds(5)) }; if f.now == nil { f.stand() }
             if let i = f.now?.0 { old = await Task.detached(priority: .userInitiated) { Lamp.shared.make(i, exact: false) }.value; if old != nil { net.old = f } }
+            if Self.trace { print("START trailer picture", f.now != nil, "ready", old != nil, String(format: "after %.2f s", -w.timeIntervalSinceNow)) }
         }
-        if old == nil, var i = page() { let w = Double(i.width), h = Double(i.height)
+        // A running video can't be photographed, macOS puts a yellow sign in its place. So the trailer stands still for it
+        if old == nil, Preview.shared.freeze(), var i = page() { let w = Double(i.width), h = Double(i.height)
             if abs(w / h / a - 1) > 0.005 { let cw = min(w, h * a), ch = min(h, w / a); i = i.cropping(to: CGRect(x: (w - cw) / 2, y: (h - ch) / 2, width: cw, height: ch)) ?? i }   // only what the film will cover
             let c = i; old = await Task.detached(priority: .userInitiated) { Lamp.shared.make(CIImage(cgImage: c), exact: false) }.value }
         let own = Preview.shared.moving ? [] : await taste(clock, clock + 4)
@@ -177,7 +186,16 @@ final class PlayerModel: ObservableObject {
     private var cellar: Kept?
     /// Streams a torrent. What has arrived stays on this Mac, see `Vault`.
     @MainActor func open(torrent hash: String, trackers: [String], file: Int?, title: String, autoplay: Bool = true, at: Double = 0) {
-        stage(title); begin = at; if !show.on { recall() }; let s = Warm.shared.take(hash, file) ?? Torrent(hash, trackers, file); stream = s; progress = "Connecting"
+        stage(title); begin = at; if !show.on { recall() }; guard Debrid.on, !Later.shared.carries(hash, file), !Later.whole(hash, file) else { return swarm(hash, trackers, file, autoplay) }
+        progress = Debrid.house.map { "Opening from \($0.name)" } ?? "Opening your \(thing)"; loaded = 0.12; heed()   // from the debrid service, and from other people only if it hasn't got it
+        load = Task { @MainActor in let a = await Debrid.link(hash, trackers, file); guard !Task.isCancelled else { return }; if Self.trace { print("debrid:", a == .absent ? "not there" : a.words.isEmpty ? "" : { if case .link = a { return "a link" }; return a.words }()) }
+            if case .link(let u) = a { net.house = Debrid.house?.name ?? ""; do { try await feed(u, autoplay, as: Debrid.mark(hash, file), again: Debrid.again(hash, trackers, file)); return } catch is CancellationError { return } catch { guard !Task.isCancelled else { return }; Debrid.spoil(hash, file); if ready || !Debrid.peers { return fail(error.localizedDescription) }; engine?.stop(); engine = nil; cellar = nil; net.house = "" } }
+            guard Debrid.peers else { return fail(a.words) }; meter?.cancel(); let why = Debrid.aside(a); beside = why.short; net.aside = why.long; swarm(hash, trackers, file, autoplay) }
+    }
+    private var beside = ""   // the first words when it has to come from other people after all
+    /// From the people who share it.
+    @MainActor private func swarm(_ hash: String, _ trackers: [String], _ file: Int?, _ autoplay: Bool) {
+        let s = Later.shared.take(hash, file) ?? Warm.shared.take(hash, file) ?? Torrent(hash, trackers, file); stream = s; progress = !beside.isEmpty ? "\(beside), using peers" : s.status.state == 1 ? "Loading your film" : "Connecting"   // here already: nobody has to be found first
         load = Task { @MainActor in
             do {
                 let began = Date(); var st = s.status
@@ -206,6 +224,12 @@ final class PlayerModel: ObservableObject {
         let a = AVURLAsset(url: u); guard u.pathExtension.lowercased() != "m3u8", let v = try? await a.loadTracks(withMediaType: .video) else { return (a, dolby) }
         for t in v { if (try? await t.load(.isDecodable)) == false { return nil } }; return (a, dolby)
     }
+    /// A file on this Mac, if Apple's player can show its picture and play its sound.
+    private static func own(_ path: String) async -> AVURLAsset? {
+        let a = AVURLAsset(url: URL(fileURLWithPath: path)); guard (try? await a.load(.isPlayable)) == true, let v = try? await a.loadTracks(withMediaType: .video), let s = try? await a.loadTracks(withMediaType: .audio), !v.isEmpty || !s.isEmpty else { return nil }
+        for t in v { if (try? await t.load(.isDecodable)) != true { return nil } }
+        var heard = s.isEmpty; for t in s where !heard { heard = (try? await t.load(.isDecodable)) == true }; return heard ? a : nil
+    }
     /// Corrects the film's label where it passes through this app, a torrent or a link that is kept.
     private var labeller: ((Int64) -> Void)? { if let s = stream { return { s.label($0) } }; if let k = cellar { return { k.label($0) } }; return nil }
     /// The picture is in Dolby's own colours.
@@ -216,6 +240,11 @@ final class PlayerModel: ObservableObject {
         if source.hasPrefix("http"), let u = URL(string: source), ["mp4", "m4v", "mov", "m3u8"].contains(u.pathExtension.lowercased()), let (asset, raw) = await Self.readable(u, labeller) {   // Apple's player reads these directly
             try Task.checkCancellation(); let item = AVPlayerItem(asset: asset); item.allowedAudioSpatializationFormats = Taste.stereo ? [] : .monoStereoAndMultichannel; direct = true; pure = raw; Swell.shared.film(item); Task { @MainActor in await offer(item) }
             watch = item.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { if i.status == .readyToPlay { self?.ready = true; self?.duration = i.duration.isNumeric ? i.duration.seconds : 0; self?.measure(i, asset.url) }; if i.status == .failed { self?.fail(i.error?.localizedDescription ?? "Playback failed.") } } }
+            player.replaceCurrentItem(with: item); if begin > 5 { time = begin; await item.seek(to: CMTime(seconds: begin - 2, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }; if autoplay { gatherFirst(item) }; pump(); return
+        }
+        if source.hasPrefix("/"), !Media.matroska(source), let a = await Self.own(source) {   // a file of your own that the Mac reads by itself
+            try Task.checkCancellation(); let item = AVPlayerItem(asset: a); item.allowedAudioSpatializationFormats = Taste.stereo ? [] : .monoStereoAndMultichannel; direct = true; Swell.shared.film(item); Task { @MainActor in await offer(item) }
+            watch = item.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { if i.status == .readyToPlay { self?.ready = true; self?.duration = i.duration.isNumeric ? i.duration.seconds : 0; self?.measure(i, a.url) }; if i.status == .failed { self?.fail(i.error?.localizedDescription ?? "Playback failed.") } } }
             player.replaceCurrentItem(with: item); if begin > 5 { time = begin; await item.seek(to: CMTime(seconds: begin - 2, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero) }; if autoplay { gatherFirst(item) }; pump(); return
         }
         let m = try await Media.open(source); let e = Engine(m, limit: stream == nil ? 160 << 20 : 48 << 20); try Task.checkCancellation(); engine = e; pure = m.dolbyVision == 5; listen(e); offer(m)
@@ -297,7 +326,7 @@ final class PlayerModel: ObservableObject {
     /// Pictures for the timeline. For torrents they come only from what is in memory, or is fetched while the film has plenty in reserve.
     @MainActor private func reel(_ m: Media, _ e: Engine, _ source: String) {
         net.aspect = Double(max(m.width, 1)) / Double(max(m.height, 1)); let far = source.hasPrefix("http")
-        if let s = stream { keep(.mkv(m, head: e.head, instant: false, delay: 0) { s.read($0, $1) }) } else { keep(.mkv(m, head: e.head, instant: !far, delay: far ? 0.09 : 0, read: MKVCues.plain(source))) }
+        if !Media.matroska(source) { keep(nil) } else if let s = stream { keep(.mkv(m, head: e.head, instant: false, delay: 0) { s.read($0, $1) }) } else { keep(.mkv(m, head: e.head, instant: !far, delay: far ? 0.09 : 0, read: MKVCues.plain(source))) }
     }
     @MainActor private func keep(_ r: Reel?) { net.reel?.stop(); net.reel = r; net.clock = { [weak self] in self?.clock ?? 0 }; net.stalled = { [weak self] in MainActor.assumeIsolated { self?.dry() } }; let full = net.aspect; r?.bars = { [weak self] v in MainActor.assumeIsolated { guard let self, self.net.reel === r, !self.leaving else { return }; self.crop = v; self.net.aspect = full / (1 - 2 * v); self.shape?(CGSize(width: full, height: 1 - 2 * v)) } }; if guess > 0 { r?.presume(guess) }; if stream == nil { r?.survey() }; r?.arrived = { [weak self] in MainActor.assumeIsolated { guard let self else { return }; self.net.look(at: self.net.aim ?? self.time) } } }
     private var guess = 0.0   // the next episode most likely has the same black bars
@@ -327,12 +356,19 @@ final class PlayerModel: ObservableObject {
         }
     }
     @MainActor func close() {
-        better.clear(); drop(); Swell.shared.end(); load?.cancel(); meter?.cancel(); player.pause(); player.replaceCurrentItem(with: nil); watch = nil; engine?.stop(); engine = nil; stream?.close(); stream = nil; cellar = nil
-        unnip(); glimpse?.cancel(); glimpsing = -1; voice?.cancel(); voice = nil; resting?.cancel(); resting = nil; base = nil;  Tape.shared.free(0.15); reopening = false; Tape.shared.drop(wind); wind = nil; gone?.finish(); gone = nil; MainActor.assumeIsolated { Diary.shared.end() }; last = nil; next = nil; soon = nil; small = ""; begin = 0; fader.reset(); turn += 1; net.reset(); MainActor.assumeIsolated { cushion.reset() }; visible = false; onStage = false; ready = false; holding = false; error = nil; time = 0; duration = 0; sound = ""; picture = ""; objects = 0; tray = .none; audios = []; texts = []; found = []; audio = nil; text = nil; looking = false; problem = ""; direct = false; asked = false; swapping = false; groups = [:]; fetch?.cancel(); captions.clear(); captions.shift = 0; progress = ""; detail = ""; loaded = 0; past = nil; left = nil; forget?.cancel(); crop = 0; target = nil; seeking = false; resume = false; player.automaticallyWaitsToMinimizeStalling = true
+        Inset.shared.end(); better.clear(); drop(); Swell.shared.end(); load?.cancel(); meter?.cancel(); player.pause(); player.replaceCurrentItem(with: nil); watch = nil; engine?.stop(); engine = nil; stream?.close(); stream = nil; cellar = nil
+        unnip(); glimpse?.cancel(); glimpsing = -1; voice?.cancel(); voice = nil; resting?.cancel(); resting = nil; base = nil;  Tape.shared.free(0.15); reopening = false; Tape.shared.drop(wind); wind = nil; gone?.finish(); gone = nil; MainActor.assumeIsolated { Diary.shared.end() }; last = nil; next = nil; soon = nil; small = ""; begin = 0; fader.reset(); turn += 1; net.reset(); MainActor.assumeIsolated { cushion.reset() }; visible = false; onStage = false; ready = false; holding = false; error = nil; time = 0; duration = 0; sound = ""; picture = ""; objects = 0; beside = ""; tray = .none; audios = []; texts = []; found = []; audio = nil; text = nil; looking = false; problem = ""; direct = false; asked = false; swapping = false; groups = [:]; fetch?.cancel(); captions.clear(); captions.shift = 0; progress = ""; detail = ""; loaded = 0; past = nil; left = nil; forget?.cancel(); crop = 0; target = nil; seeking = false; resume = false; player.automaticallyWaitsToMinimizeStalling = true
     }
     @MainActor func explain(_ s: String, title: String) { close(); visible = true; self.title = title; error = s; Task { @MainActor in try? await Task.sleep(for: .milliseconds(30)); withAnimation(Motion.travel) { onStage = true } } }
     /// Travels back up first, then releases the video.
-    @MainActor func leave(plain: Bool = false) { guard !homing else { return }; let way = !plain && !leaving && homeward(); if !Self.quiet, last != nil { Last.forget() }; Diary.shared.end(); last = nil; soon = nil; leaving = true; Tape.shared.free(0.3); gaveUp = nil; resume = false; load?.cancel(); resting?.cancel(); resting = nil; if way { return }; upward() }
+    /// The film is in front, not in the small window.
+    var front: Bool { visible && MainActor.assumeIsolated { !Inset.shared.on } }
+    /// Into the small window: what you were looking at before comes back, and the film runs on.
+    @MainActor func shrink() { tray = .none; controls = false; show.end(); shape?(nil); withAnimation(Motion.travel) { onStage = false }; objectWillChange.send() }
+    @MainActor func enlarge() { guard visible else { return }; show.dark = home?() == true; withAnimation(Motion.travel) { onStage = true }; if net.aspect > 0 { fit(CGSize(width: net.aspect * 1000, height: 1000)) }; wake() }
+    /// Back before the film has begun: it goes on loading, and the glass at the top has it from now on.
+    @MainActor private func entrust() { if !leaving, poised, error == nil, let l = last, Later.shared.back(l, stream) { stream = nil; return }; guard !leaving, !poised, error == nil, let l = last, let w = Diary.shared.who, l.hash != nil || l.url?.hasPrefix("http") == true else { return }; let s = stream; stream = nil; Later.shared.add(l, w.title, w.episode, labels: l.kin.map { [$0.resolution, $0.look, $0.sound].filter { !$0.isEmpty } } ?? [], bytes: l.kin?.bytes ?? 0, torrent: s) }
+    @MainActor func leave(plain: Bool = false) { guard !homing else { return }; if !plain { entrust() }; let way = !plain && !leaving && homeward(); if !Self.quiet, last != nil { Last.forget() }; Diary.shared.end(); last = nil; soon = nil; leaving = true; Tape.shared.free(0.3); gaveUp = nil; resume = false; load?.cancel(); resting?.cancel(); resting = nil; if way { return }; upward() }
     /// The page comes back as one with the camera.
     @MainActor private func upward() { shape?(nil); hush(0.16); Task { @MainActor in try? await Task.sleep(for: .milliseconds(170)); if leaving { player.pause() } }
         if show.on { show.reverse(); Task { @MainActor in try? await Task.sleep(for: .milliseconds(700)); guard leaving else { return }; onStage = false; show.end(); close() }; return }
@@ -359,7 +395,7 @@ final class PlayerModel: ObservableObject {
     private func taste(_ a: Double, _ b: Double, of other: Engine? = nil) async -> [([Float], [Float], Double)] {
         guard let e = other ?? engine else { return [] }; final class Once { let l = NSLock(); var c: CheckedContinuation<[([Float], [Float], Double)], Never>?; func give(_ x: [([Float], [Float], Double)]) { l.withLock { c?.resume(returning: x); c = nil } } }; let o = Once()
         return await withCheckedContinuation { c in o.c = c; DispatchQueue.global().asyncAfter(deadline: .now() + 0.35) { o.give([]) }
-            e.sound(from: a, to: b, wait: false) { d in DispatchQueue.global(qos: .userInteractive).async { guard let ear = Ear(e.head) else { return o.give([]) }; var l: [Float] = [], r = l; for x in d { guard let (_, p) = ear.hear(x, from: a, to: b), let c = p.floatChannelData else { continue }; let n = Int(p.frameLength), wide = p.format.channelCount >= 6; for i in 0..<n { let m = wide ? (c[2][i] * 0.2) : 0; l.append(c[0][i] + m + (wide ? c[4][i] * 0.7071 : 0)); r.append(c[min(1, Int(p.format.channelCount) - 1)][i] + m + (wide ? c[5][i] * 0.7071 : 0)) } }; o.give(l.isEmpty ? [] : [(l, r, 48000)]) } } }
+            e.sound(from: a, to: b, wait: false) { d in DispatchQueue.global(qos: .userInteractive).async { guard let ear = Ear(e.ears) else { return o.give([]) }; var l: [Float] = [], r = l; for x in d { guard let (_, p) = ear.hear(x, from: a, to: b), let c = p.floatChannelData else { continue }; let n = Int(p.frameLength), wide = p.format.channelCount >= 6; for i in 0..<n { let m = wide ? (c[2][i] * 0.2) : 0; l.append(c[0][i] + m + (wide ? c[4][i] * 0.7071 : 0)); r.append(c[min(1, Int(p.format.channelCount) - 1)][i] + m + (wide ? c[5][i] * 0.7071 : 0)) } }; o.give(l.isEmpty ? [] : [(l, r, 48000)]) } } }
     }
     /// Shows the controls, then hides them once the mouse rests.
     func wake() {
@@ -661,7 +697,7 @@ extension PlayerModel {
         Room.shared.part(); let old = fader, e0 = engine, s0 = stream, same = size(player.currentItem, engine) == size(i, a.engine), crop0 = crop, aspect0 = net.aspect
         a.take(); net.running = false; detach(); load?.cancel(); meter?.cancel(); fetch?.cancel(); captions.clear(); captions.shift = 0; next = nil; soon = nil; Diary.shared.end()
         audios = []; texts = []; found = []; audio = nil; text = nil; looking = false; problem = ""; asked = false; groups = [:]; glass = nil; objects = 0; loaded = 1; progress = ""; detail = ""
-        a.q.isMuted = player.isMuted; player = a.q; base = nil; engine = a.engine; stream = a.stream; cellar = a.kept; direct = a.engine == nil; pure = a.pure; far = a.stream == nil && (a.last?.url?.hasPrefix("http") ?? false); duration = a.long; time = a.at; begin = a.at; net.track = []; net.cells = []; net.next = []; net.seen = []; net.still = nil; net.stream = stream; net.marks = a.media?.marks ?? []; net.duration = duration
+        a.q.isMuted = player.isMuted; player = a.q; base = nil; engine = a.engine; stream = a.stream; cellar = a.kept; direct = a.engine == nil; pure = a.pure; far = a.stream == nil && (a.kept != nil || a.last?.url?.hasPrefix("http") ?? false); net.house = a.house; net.aside = a.aside; net.saved = 0; duration = a.long; time = a.at; begin = a.at; net.track = []; net.cells = []; net.next = []; net.seen = []; net.still = nil; net.stream = stream; net.marks = a.media?.marks ?? []; net.duration = duration
         attach(); fader = Fader(a.q, 0); net.adopt(i, o); if let e = engine { i.preferredForwardBufferDuration = ahead(e); listen(e) } else { i.preferredForwardBufferDuration = 0 }
         watch = i.observe(\.status) { [weak self] i, _ in DispatchQueue.main.async { if i.status == .failed { self?.fail(i.error?.localizedDescription ?? "Playback failed.") } } }
         title = a.last?.name ?? ""; last = a.last; thing = "episode"
@@ -673,7 +709,7 @@ extension PlayerModel {
     }
     /// What the engine tells while a film runs.
     @MainActor private func pulse() { meter = Task { @MainActor [weak self] in while !Task.isCancelled { guard let self else { return }; let busy = self.ready && (self.seeking && !self.nipping || self.player.timeControlStatus == .waitingToPlayAtSpecifiedRate)
-        if let s = self.stream { let x = s.status; self.net.duration = self.duration; self.net.tick(x, busy: busy); self.gather(x.size); self.net.look(at: self.net.aim ?? self.time); self.glance(s, x.size) } else { self.net.stall(busy); self.gather(0) }; try? await Task.sleep(for: .milliseconds(self.net.aim != nil || self.net.waiting ? 200 : 450)) } } }
+        if let s = self.stream { let x = s.status; self.net.duration = self.duration; self.net.tick(x, busy: busy); self.gather(x.size); self.net.served(self.cellar); self.net.look(at: self.net.aim ?? self.time); self.glance(s, x.size) } else { self.net.stall(busy); self.gather(0) }; try? await Task.sleep(for: .milliseconds(self.net.aim != nil || self.net.waiting ? 200 : 450)) } } }
 }
 
 struct VideoSurface: NSViewRepresentable {
@@ -683,8 +719,8 @@ struct VideoSurface: NSViewRepresentable {
         func prepare(_ q: AVPlayer?) { CATransaction.begin(); CATransaction.setDisableActions(true); defer { CATransaction.commit() }; if let w = waiting { waiting = nil; w.removeFromSuperlayer(); w.player = nil }; guard let q else { return }; let w = AVPlayerLayer(); w.videoGravity = video.videoGravity; w.preferredDynamicRange = video.preferredDynamicRange; w.frame = video.frame; w.player = q; clip.insertSublayer(w, below: video); waiting = w }
         func take(_ p: AVPlayer) { guard video.player !== p else { return }; guard let w = waiting, w.player === p else { video.player = p; return watch() }; let old = video; waiting = nil; video = w; CATransaction.begin(); CATransaction.setDisableActions(true); w.frame = old.frame; old.removeFromSuperlayer(); CATransaction.commit(); old.player = nil; if Self.trace { print("LAYER takes over, picture there:", w.isReadyForDisplay) }; watch() }
         /// Now and then macOS gives a layer that changes to another player no picture, and it stays black however long the film runs. A new layer gets one.
-        func watch() { net?.film = video; eye = video.observe(\.isReadyForDisplay) { [weak self] _, _ in DispatchQueue.main.async { self?.look() } }; look() }
-        private func look() { guard !looking, !video.isReadyForDisplay, video.player?.currentItem != nil else { return }; looking = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in guard let self else { return }; self.looking = false; if !self.video.isReadyForDisplay, self.video.player?.timeControlStatus == .playing { self.renew() } else { self.look() } } }
+        func watch() { net?.film = video; MainActor.assumeIsolated { Inset.shared.follow(video) }; eye = video.observe(\.isReadyForDisplay) { [weak self] _, _ in DispatchQueue.main.async { self?.look() } }; look() }
+        private func look() { guard !looking, !video.isReadyForDisplay, MainActor.assumeIsolated({ !Inset.shared.on }), video.player?.currentItem != nil else { return }; looking = true; DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { [weak self] in guard let self else { return }; self.looking = false; if !self.video.isReadyForDisplay, self.video.player?.timeControlStatus == .playing, MainActor.assumeIsolated({ !Inset.shared.on }) { self.renew() } else { self.look() } } }
         private func renew() { if Self.trace { print("BLACK layer, a new one takes its place") }; let old = video, v = AVPlayerLayer(); v.videoGravity = old.videoGravity; v.preferredDynamicRange = old.preferredDynamicRange; let p = old.player; old.player = nil; v.player = p; CATransaction.begin(); CATransaction.setDisableActions(true); v.frame = old.frame; clip.addSublayer(v); old.removeFromSuperlayer(); CATransaction.commit(); video = v; watch() }
         override init(frame: NSRect) { super.init(frame: frame); wantsLayer = true; clip.masksToBounds = true; video.videoGravity = .resizeAspectFill; clip.addSublayer(video); layer?.addSublayer(clip) }
         required init?(coder: NSCoder) { fatalError() }
@@ -719,9 +755,10 @@ struct PlayerView: View {
                     if model.ready { HStack(spacing: 14) {
                         let facts = model.picture.split(separator: "|").map(String.init), light = facts.first { Formats.light.contains($0) }
                         Group { if facts.contains("4K") { Formats(labels: ["4K"], height: 20) }; if let light { Bright(name: light) }
-                            if model.roomy { Button { model.show(.audio) } label: { Group { if model.sound.contains("Atmos"), !Taste.stereo { Formats(labels: [model.sound], height: 20) } else { Image(systemName: "hifispeaker.2.fill").font(.system(size: 17, weight: .semibold)) } }.frame(minWidth: 34).frame(height: 34).contentShape(Rectangle()) }.buttonStyle(Press()).help("Sound").accessibilityLabel("Sound") } }
+                            if model.roomy { Button { model.show(.audio) } label: { Group { if model.sound.contains("Atmos"), !Taste.stereo { HStack(spacing: 9) { Formats(labels: [model.sound], height: 20); if !model.pack.isEmpty { Seal(name: model.pack, k: 1.35, plain: true) } } } else if !model.pack.isEmpty { Seal(name: model.pack, k: 1.35) } else { Image(systemName: "hifispeaker.2.fill").font(.system(size: 17, weight: .semibold)) } }.frame(minWidth: 34).frame(height: 34).contentShape(Rectangle()) }.buttonStyle(Press()).help("Sound").accessibilityLabel("Sound") } }
                             .opacity(model.show.on ? 0 : model.tray == .none || model.tray == .audio ? 1 : 0.45).padding(.trailing, 4)   // what you get is also where you change it
-                        if model.stream != nil { choice("arrow.down.circle", "Download", .net) }; choice("captions.bubble", "Audio and Subtitles", .text); if model.series { Color.clear.frame(width: 34, height: 34) }   // the episodes' button stands here, see `Door`
+                        if Inset.able { Button { Inset.shared.begin(model) } label: { Image(systemName: "pip.enter").font(.system(size: 19, weight: .semibold)).opacity(model.tray == .none ? 1 : 0.45).frame(width: 34, height: 34).contentShape(Rectangle()) }.buttonStyle(Press()).help("Picture in Picture (P)").accessibilityLabel("Picture in Picture") }
+                        Origin(net: model.net, open: model.tray == .none || model.tray == .net, any: model.stream != nil) { model.show(.net) }; choice("captions.bubble", "Audio and Subtitles", .text); if model.series { Color.clear.frame(width: 34, height: 34) }   // the episodes' button stands here, see `Door`
                     }.shadow(color: .black.opacity(0.4), radius: 8).overlay(alignment: .leading) { let on = model.past != nil   // the way back always has the same place, whatever the title
                         Button { model.goBack() } label: { HStack(spacing: 7) { Image(systemName: "arrow.uturn.backward").font(.system(size: 12, weight: .bold)); Text(clock(model.pastFace)).font(.system(size: 14, weight: .semibold)).monospacedDigit() }.padding(.horizontal, 16).frame(height: 34).contentShape(Capsule()) }
                             .buttonStyle(Press()).modifier(Smoke(shape: Capsule())).fixedSize().scaleEffect(on ? 1 : 0.001, anchor: UnitPoint(x: 0.5, y: 1.4)).alignmentGuide(.leading) { $0.width + 18 }.allowsHitTesting(on).help("Back to where you were").accessibilityHidden(!on) }.modifier(Rise(on: up, order: 1, far: 134)) }
@@ -739,7 +776,7 @@ struct PlayerView: View {
             Offers(o: model.onward, free: model.tray == .none, up: shown) { model.onward.accept() }
             if model.tray != .none { Color.clear.contentShape(Rectangle()).onTapGesture { model.show(.none) } }   // click anywhere else to close
             GeometryReader { g in let big = model.sound.contains("Atmos") && model.trayFace == .audio && model.roomy, stage = min(340, max(210, g.size.height - 176 - 130)), rows = model.audios.count + model.texts.count + model.found.count + 2, tall = min(g.size.height - (big ? 176 : 220), 480, model.trayFace == .audio ? big ? stage + 130 : 122 : 74 + 64 + CGFloat(rows) * 58)
-                Popout(open: model.tray != .none && model.tray != .episodes, right: 360 * (1 - ((model.trayFace == .net ? 0.82 : model.trayFace == .audio ? (model.stream == nil ? 0.66 : 0.53) : 0.953) - (model.series ? 0.133 : 0)))) { if model.trayFace == .net { NetPanel(net: model.net) } else { TrackList(model: model, c: model.captions, kind: model.trayFace, stage: stage) } }.frame(width: big ? 460 : 360, height: model.trayFace == .net ? 218 : tall).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(.trailing, 32).padding(.bottom, 126) }
+                Popout(open: model.tray != .none && model.tray != .episodes, right: 360 * (1 - ((model.trayFace == .net ? 0.82 : model.trayFace == .audio ? (model.stream == nil && model.net.house.isEmpty ? 0.66 : 0.53) : 0.953) - (model.series ? 0.133 : 0)))) { if model.trayFace == .net { NetPanel(net: model.net) } else { TrackList(model: model, c: model.captions, kind: model.trayFace, stage: stage) } }.frame(width: big ? 460 : 360, height: model.trayFace == .net ? NetPanel.high(model.net) : tall).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomTrailing).padding(.trailing, 32).padding(.bottom, 126) }
             Episodes(model); if model.series, model.ready { Door(model: model, shown: shown) }
             Button(action: back) { Image(systemName: "chevron.left").font(.system(size: 16, weight: .semibold)).shadow(color: .black.opacity(0.35), radius: 4).frame(width: 40, height: 40).contentShape(Circle()) }.buttonStyle(.plain).modifier(Smoke(shape: Circle())).help("Back (Esc)")
                 .padding(.leading, 92).padding(.top, 8).frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading).offset(y: shown ? 0 : -80).animation(Motion.rise(shown, 1), value: shown)
@@ -755,12 +792,24 @@ struct PlayerView: View {
     func icon(_ n: String, _ help: String, _ s: CGFloat = 20, _ f: @escaping () -> Void) -> some View { Button { f(); model.wake() } label: { Image(systemName: n).font(.system(size: s, weight: .semibold)).frame(width: 34, height: 34).contentShape(Rectangle()) }.buttonStyle(Press(deep: 0.84)).help(help) }
 }
 
+/// Where the film comes from, as one quiet sign among the others: a bolt for your debrid service, waves for peers. What it means is said when you point at it or open it.
+private struct Origin: View { @ObservedObject var net: Signal; let open: Bool, any: Bool, go: () -> Void
+    var body: some View { if any || !net.house.isEmpty { let s = net.house.isEmpty ? "From peers" : "From \(net.house)"
+        Button(action: go) { Image(systemName: net.house.isEmpty ? "antenna.radiowaves.left.and.right" : "bolt.fill").font(.system(size: 20, weight: .semibold)).contentTransition(.symbolEffect(.replace)).opacity(open ? 1 : 0.45).frame(width: 34, height: 34).contentShape(Rectangle()) }.buttonStyle(Press()).help(s).accessibilityLabel("Connection").accessibilityValue(s) } } }
+
 /// Swift side of the torrent engine.
 final class Torrent: @unchecked Sendable {
     private var handle: UnsafeMutableRawPointer?
     private static var usual: Int64 { let mb = UserDefaults.standard.integer(forKey: "memory"); return Int64(mb == 0 ? 256 : min(max(mb, 64), 1024)) << 20 }
     /// `mb`: how much of it may be held; nil for as much as the film that is being watched gets.
     func room(_ mb: Int?) { if let handle { stream_room(handle, mb.map { Int64($0) << 20 } ?? Self.usual) } }
+    static var memory: Int64 { usual }
+    /// How much lies ready in a row from this place on, and how far to load while nobody watches.
+    func run(_ p: Int64) -> Int64 { handle.map { stream_run($0, p) } ?? 0 }
+    func kept(_ p: Int64) -> Int64 { handle.map { stream_kept($0, p) } ?? 0 }
+    var opens: Bool { handle.map { stream_opens($0) != 0 } ?? false }
+    func want(_ p: Int64, _ n: Int64) { if let handle { stream_want(handle, p, n) } }
+    var key: String { guard let handle else { return "" }; var b = [CChar](repeating: 0, count: 128); stream_key(handle, &b, 128); return String(cString: b) }
     init(_ hash: String, _ trackers: [String], _ file: Int?, room: Int? = nil) {
         let capacity = room.map { Int64($0) << 20 } ?? Self.usual
         let dir = FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent("Library/Application Support/AtmosCinema"); try? FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
@@ -804,6 +853,19 @@ struct DoubleD: Shape {
     }
 }
 
+/// How a disc packs its sound: Dolby TrueHD or one of the DTS family. Drawn here, the Mac has no pictures of them.
+struct Seal: View {
+    let name: String; var k: CGFloat = 1, plain = false   // plain: Dolby's symbol stands beside it already
+    static let all = ["TrueHD", "DTS:X", "DTS-HD", "DTS"]
+    static func of(_ codec: String) -> String { codec == "truehd" ? "TrueHD" : codec == "dts" ? "DTS" : "" }
+    var body: some View {
+        Group {
+            if name == "TrueHD" { if plain { Badges.line(name, k) } else { HStack(spacing: 3 * k) { DoubleD().frame(width: 13 * k, height: 9 * k); Text(name).font(.system(size: 10.5 * k, weight: .semibold)) } } }
+            else { HStack(spacing: 2 * k) { Text("dts").font(.system(size: 13 * k, weight: .black)).italic().tracking(-0.4 * k); if name != "DTS" { Text(name == "DTS:X" ? "X" : "HD").font(.system(size: 9 * k, weight: .bold)) } } }
+        }.lineLimit(1).fixedSize().frame(height: 13 * k).accessibilityElement(children: .ignore).accessibilityLabel(name == "TrueHD" ? "Dolby TrueHD" : name)
+    }
+}
+
 /// The formats in the line of facts, drawn like Apple's TV app does.
 /// The signs for 4K, HDR and Dolby are Apple's own pictures, the ones its TV app shows. They are part of every Mac and are read from there; where they are missing, the word stands in a frame.
 struct Badges: View {
@@ -812,9 +874,10 @@ struct Badges: View {
     @MainActor private static func sign(_ n: String) -> NSImage? { if let i = known[n] { return i }; let i = shelf?.image(forResource: n); i?.isTemplate = true; known[n] = i; return i }
     var body: some View { let l = Formats.proud(labels)
         HStack(spacing: 8 * k) {
-            if l.contains("4K") { mark("4k_mask", "4K") } else if all, let r = labels.first, !r.isEmpty { Self.line(r, k) }
+            if l.contains("4K") { mark("4k_mask", "4K") } else if all, labels.first == "1080p" { mark("hd_mask", "HD") } else if all, let r = labels.first, !r.isEmpty { Self.line(r, k) }
             ForEach(l.filter { $0.hasPrefix("H") }, id: \.self) { mark($0 == "HDR10+" ? "hdr10+_mask" : $0.hasPrefix("HDR") ? "hdr_mask" : "", $0) }
             if l.contains("Dolby Vision") { mark("dolbyvision_mask", "Dolby Vision", 13) }; if l.contains(where: { $0.contains("Atmos") }) { mark("dolbyatmos_mask", "Dolby Atmos", 13) } else if all, labels.contains("Surround") { Self.line("Surround", k) }
+            if let s = Seal.all.first(where: labels.contains) { Seal(name: s, k: k, plain: l.contains { $0.contains("Atmos") }) }
         }.fixedSize()
     }
     @ViewBuilder private func mark(_ n: String, _ word: String, _ high: CGFloat = 12) -> some View { if let i = Self.sign(n) { Image(nsImage: i).renderingMode(.template).resizable().scaledToFit().frame(height: high * k).accessibilityLabel(word) } else { Self.line(word, k) } }

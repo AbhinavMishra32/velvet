@@ -36,11 +36,14 @@ enum Shelves {
     @MainActor static func rows(_ visits: [Visit]) async -> (rows: [Row], lead: [Title]) {
         var kept = await read(); if kept?.pages["movie/top"] == nil { kept = Kept(made: .distantPast, pages: await fetch(first + lists)) }
         guard let k = kept, !k.pages.isEmpty else { return ([], []) }; know(k.pages)
-        if -k.made.timeIntervalSinceNow > 12 * 3600 || k.pages["movie/top"]?.contains(where: { $0.story != nil && $0.director != nil }) != true || k.pages[loved] == nil { Task { @MainActor in try? await Task.sleep(for: .seconds(8)); let p = await fetch(wide(), at: 2); guard p.count > 30 else { return }; know(p)
-            await Task.detached(priority: .utility) { try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true); if let d = try? JSONEncoder().encode(Kept(made: Date(), pages: p)) { try? d.write(to: file, options: .atomic) } }.value } }
+        if -k.made.timeIntervalSinceNow > 12 * 3600 || k.pages["movie/top"]?.contains(where: { $0.story != nil && $0.director != nil }) != true || k.pages[loved] == nil { Task { @MainActor in try? await Task.sleep(for: .seconds(8)); var p = await fetch(wide(), at: 2); guard p.count > 30 else { return }; know(p); for (n, l) in await Tmdb.rows(pool) { p[world + n] = l.map(slim) }; let all = p
+            await Task.detached(priority: .utility) { try? FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true); if let d = try? JSONEncoder().encode(Kept(made: Date(), pages: all)) { try? d.write(to: file, options: .atomic) } }.value } }
         let v = visits; return await Task.detached(priority: .userInitiated) { compose(k.pages, v) }.value
     }
-    @MainActor private static func know(_ p: [String: [Title]]) { for l in p.values { for t in l where pool[t.id] == nil || pool[t.id]!.director == nil { pool[t.id] = t } } }
+    /// A key for TMDB was added: its rows are fetched now, for the next time Home is made.
+    @MainActor static func more() async { guard var k = await read() else { return }; let r = await Tmdb.rows(pool); guard !r.isEmpty else { return }; for (n, l) in r { k.pages[world + n] = l.map(slim) }; let new = k; await Task.detached(priority: .utility) { if let d = try? JSONEncoder().encode(new) { try? d.write(to: file, options: .atomic) } }.value }
+    private static let world = "tmdb:"   // these lists stay out of `pool`, which Velvet searches when you ask it for a film
+    @MainActor private static func know(_ p: [String: [Title]]) { for (n, l) in p where !n.hasPrefix(world) { for t in l where pool[t.id] == nil || pool[t.id]!.director == nil { pool[t.id] = t } } }
 
     private static func year(_ t: Title) -> Int { t.year }
     private static func rating(_ t: Title) -> Double { Double(t.imdbRating ?? "") ?? 0 }
@@ -57,6 +60,8 @@ enum Shelves {
         func lead(_ paths: [String]) -> [Title] { Array(list(paths).prefix(45).filter { rating($0) >= 6.9 && !watched.contains($0.id) && !($0.logo ?? "").isEmpty }.enumerated().map { ($1, Double($0) + Double.random(in: 0...26)) }.sorted { $0.1 < $1.1 }.prefix(4).map(\.0)) }
         let a = lead(["movie/top", "movie/top/skip=50"]), z = lead(["series/top", "series/top/skip=50"]), top = (0..<4).flatMap { i in [i < a.count ? a[i] : nil, i < z.count ? z[i] : nil].compactMap { $0 } }
         let tenFilms = ten("Top 10 Films", "movie/top"), tenShows = ten("Top 10 Series", "series/top"); used.formUnion(top.map(\.id))
+        // what TMDB adds: what is watched everywhere right now, and films in other languages
+        var world: [Row] = []; if Tmdb.on { for k in p.keys.filter({ $0.hasPrefix(Self.world) }).sorted(by: { a, b in (a.hasSuffix(Tmdb.trend) ? 0 : 1, a) < (b.hasSuffix(Tmdb.trend) ? 0 : 1, b) }) { let l = list([k]).filter { !used.contains($0.id) }; guard l.count >= 8 else { continue }; used.formUnion(l.map(\.id)); world.append(Row(id: String(k.dropFirst(Self.world.count)), titles: l, look: k.hasSuffix(Tmdb.trend) ? .grand : .poster)) }; if world.count > 1 { world = Array(world.prefix(1)) + world.dropFirst().shuffled() } }
         let known = Dictionary((films + shows).map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }), prizes = Row(id: "Best Picture Winners", titles: best.map { b in known[b.id] ?? Title(id: b.id, type: "movie", name: b.name) }, look: .grand, years: Dictionary(best.map { ($0.id, $0.year) }, uniquingKeysWith: { a, _ in a }))
         // what goes with a film: roughly by its kind for now, and by its story as soon as the Mac has compared them (`Alike`)
         func near(_ t: Title, _ name: String) -> Row { let mine = Set(t.genres ?? []); return Row(id: name, titles: [t] + (t.type == "series" ? shows : films).filter { $0.id != t.id && !watched.contains($0.id) && rating($0) >= 6.8 }.map { ($0, Double(mine.intersection($0.genres ?? []).count) * 2 + rating($0)) }.sorted { $0.1 > $1.1 }.prefix(16).map(\.0), look: .near, like: t) }
@@ -82,7 +87,7 @@ enum Shelves {
         let more: [(String, [Title])] = self.films.map { g in (names[g] ?? "\(g) Films", good.filter { ($0.genres ?? []).contains(g) }) } + series.map { g in (g == "Documentary" ? "Documentary Series" : "\(g) Series", shows.filter { ($0.genres ?? []).contains(g) && rating($0) >= 6.8 }) } + [("Acclaimed Films", films.filter { rating($0) >= 8 }), ("Acclaimed Series", shows.filter { rating($0) >= 8.6 })]
         for (n, l) in more.shuffled() where rows.count < 14 { add(n, l) }
         // no two of the same form in a row, and posters as the rest in between
-        let front: [Row?] = [tenFilms, timely, at(close, 0), at(homes, 0), at(rows, 0), prizes, at(makers, 0), at(alone, 0), clock, tenShows, at(homes, 1), devoted, at(times, 0), at(close, 1), at(rows, 1), at(alone, 1), at(rows, 2), at(makers, 1), at(homes, 2), at(rows, 3), at(times, 1), at(rows, 4), at(close, 2), at(rows, 5), at(alone, 2), at(rows, 6), at(makers, 2)]
+        let front: [Row?] = [tenFilms, timely, at(world, 0), at(close, 0), at(homes, 0), at(rows, 0), at(world, 1), prizes, at(makers, 0), at(alone, 0), clock, tenShows, at(world, 2), at(homes, 1), devoted, at(times, 0), at(world, 3), at(close, 1), at(rows, 1), at(alone, 1), at(rows, 2), at(world, 4), at(makers, 1), at(homes, 2), at(rows, 3), at(world, 5), at(times, 1), at(world, 6), at(rows, 4), at(close, 2), at(rows, 5), at(alone, 2), at(rows, 6), at(makers, 2)]
         return (front.compactMap { $0 } + rows.dropFirst(7), top.isEmpty ? Array(films.prefix(6)) : top)
     }
 

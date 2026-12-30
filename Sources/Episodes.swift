@@ -128,6 +128,7 @@ struct Slice: View {
             if e.upcoming, wide > 56 { Text(e.date!.formatted(.dateTime.day().month(.abbreviated))).font(.system(size: 11, weight: .medium)).opacity(0.75).fixedSize().padding(.bottom, 30).offset(y: on || wide >= full ? 60 : 0) }
             Text("\(e.index)").font(.system(size: wide < 26 ? 10 : 13, weight: .semibold)).monospacedDigit().fixedSize().opacity(wide < 15 ? 0 : 1).padding(.bottom, 11).offset(y: on || wide >= full ? 40 : 0)
             Image(systemName: "play.fill").font(.system(size: 24)).shadow(color: .black.opacity(0.5), radius: 8).frame(maxHeight: .infinity).offset(y: on && picked ? 0 : -high)
+            LaterSign(id: e.id, visit: Diary.shared.rest(e.id), size: wide < 40 ? 11 : 16).shadow(color: .black.opacity(0.6), radius: 4).padding(on || wide >= full ? 11 : 0).frame(width: max(1, wide), height: high, alignment: on || wide >= full ? .topTrailing : .top).offset(y: on || wide >= full ? 0 : 9).opacity(wide < 13 ? 0 : 1)
         }.frame(width: max(1, wide), height: high).clipShape(shape)
             .overlay(alignment: .bottom) { Capsule().fill(Paper.ink).frame(width: min(26, max(3, wide * 0.5)), height: 3).scaleEffect(picked ? 1 : 0.001).offset(y: 9) }   // the one Play will start
             .task(id: "\(e.thumbnail ?? "")\(e.still ?? "")") { await box.load(e.thumbnail, 560, clear: true); if box.image == nil, let s = e.still { await spare.load(s, 560, clear: true) } }

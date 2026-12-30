@@ -22,7 +22,7 @@ enum Shorts {
         if !l.isEmpty { try? FileManager.default.createDirectory(at: room, withIntermediateDirectories: true); if let d = try? JSONEncoder().encode(l) { try? d.write(to: file, options: .atomic) } }; return l
     }
     private static func page(_ p: String, _ film: String) async -> [Short] {
-        guard p.hasPrefix("m/"), let u = URL(string: "https://www.rottentomatoes.com/\(p)/videos") else { return [] }; var r = URLRequest(url: u, timeoutInterval: 9); r.setValue("Velvet/1.0 (macOS)", forHTTPHeaderField: "User-Agent")
+        guard p.hasPrefix("m/"), let u = URL(string: "https://www.rottentomatoes.com/\(p)/videos") else { return [] }; var r = URLRequest(url: u, timeoutInterval: 9); r.setValue("FilmLibrary/1.0", forHTTPHeaderField: "User-Agent")
         guard let (d, a) = try? await URLSession.shared.data(for: r), (a as? HTTPURLResponse)?.statusCode == 200, let s = String(data: d, encoding: .utf8), let from = s.range(of: "[{\"file\""), let to = s.range(of: "</script>", range: from.lowerBound..<s.endIndex), let raw = try? JSONDecoder().decode([Raw].self, from: Data(s[from.lowerBound..<to.lowerBound].utf8)) else { return [] }
         let l = raw.compactMap { r -> Short? in
             // only what carries the film's own name: the rest is talk shows and lists
@@ -57,6 +57,6 @@ struct Snips: View {
                 ZStack { Paper.pill; if let i = box.image { Image(decorative: i, scale: 2).resizable().scaledToFill() } }.frame(width: size.width, height: size.height).clipShape(shape).overlay { shape.strokeBorder(.white.opacity(0.1), lineWidth: 0.5) }.overlay { shape.inset(by: -3.5).stroke(Paper.ink, lineWidth: 2).scaleEffect(now ? 1 : 1.06).opacity(now ? 1 : 0).animation(Motion.reach, value: now) }.scaleEffect(hand.on && !now ? 1.03 : 1)
                 Text(r.name).font(.system(size: 12, weight: .medium)).foregroundStyle(Paper.ink).lineLimit(1).padding(.top, 8); ZStack(alignment: .leading) { Text(now ? "Playing" : r.small).id(now).transition(.blurReplace) }.font(.system(size: 12)).foregroundStyle(Paper.soft).lineLimit(1).animation(Motion.small, value: now).padding(.top, 1)
             }.frame(width: size.width, alignment: .leading).contentShape(Rectangle()) }.buttonStyle(Press(deep: 0.97)).onHover { h in withAnimation(Motion.reach) { hand.on = h }; if h, !now { Task { @MainActor in try? await Task.sleep(for: .milliseconds(120)); if hand.on { p.near(r) } } } }.help(now ? "Watch It in the Whole Window" : "Play \(r.name)").accessibilityLabel("\(r.name), \(r.small)")
-                .task(id: r.url) { if let f = r.face { if box.image == nil, let s = r.tiny { await box.load(s, 270, clear: false) }; await box.load(f, 480, clear: false) } else if box.image == nil, let i = await Shorts.frame(r) { withAnimation(Motion.rise) { box.image = i } } } }
+                .task(id: r.url) { if let f = r.face { if box.image == nil, let s = r.tiny { await box.load(s, 270, clear: false) }; await box.load(f, 480, clear: false) } else if box.image == nil { if let i = await Shorts.frame(r) { withAnimation(Motion.rise) { box.image = i } } else if !Task.isCancelled { await box.load(t.art, 480, clear: false) } } } }   // from some videos no picture can be taken: then the film's own
     }
 }

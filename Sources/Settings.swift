@@ -3,8 +3,8 @@ import SwiftUI
 
 /// The parts of the settings, in the order they stand on the page.
 enum Panel: String, Hashable, CaseIterable {
-    case video, audio, languages, addOns, storage, history, about
-    var name: String { switch self { case .video: "Video"; case .audio: "Audio"; case .languages: "Languages"; case .addOns: "Add-ons"; case .storage: "Storage"; case .history: "Watch History"; case .about: "About" } }
+    case video, audio, languages, addOns, debrid, films, chatGPT, storage, history, about
+    var name: String { switch self { case .video: "Video"; case .audio: "Audio"; case .languages: "Languages"; case .addOns: "Add-ons"; case .debrid: "Debrid"; case .films: "Film Database"; case .chatGPT: "ChatGPT"; case .storage: "Storage"; case .history: "Watch History"; case .about: "About" } }
 }
 
 /// Where on the page of the settings you are being taken. Nil is its top.
@@ -38,6 +38,7 @@ struct SettingsPage: View {
     }
     @ViewBuilder private func part(_ x: Panel) -> some View { switch x {
         case .video: VideoSettings(); case .audio: AudioSettings(); case .languages: LanguageSettings(); case .addOns: AddOnSettings(f: f)
+        case .debrid: DebridSettings(); case .films: FilmSettings(); case .chatGPT: ChatSettings()
         case .storage: StorageSettings(); case .history: HistorySettings(d: d); case .about: AboutSettings() } }
 }
 
@@ -110,6 +111,62 @@ private struct AddOnSettings: View {
     }
 }
 
+/// What stands in the field and what came of it.
+@MainActor private final class Trying: ObservableObject { @Published var card = Purse.card; @Published var key = ""; @Published var note = ""; @Published var plan = ""; @Published var busy = false
+    func put(_ f: (inout Purse.Card) -> Void) -> Bool { do { try Purse.set(f); card = Purse.card; return true } catch { note = "The key couldn\u{2019}t be saved."; return false } }
+    /// The key is tried before it is kept.
+    func connect(_ h: Debrid.House) { let k = key.trimmingCharacters(in: .whitespacesAndNewlines); guard !k.isEmpty, !busy else { return }; busy = true; note = ""
+        Task { defer { busy = false }; do { let p = try await Debrid.account(h, k); if put({ $0.house = h; $0.debrid = k }) { plan = p; key = ""; Debrid.forget() } } catch { note = error.localizedDescription } } }
+    func film() { let k = key.trimmingCharacters(in: .whitespacesAndNewlines); guard !k.isEmpty, !busy else { return }; busy = true; note = ""
+        Task { defer { busy = false }; do { try await Tmdb.check(k); if put({ $0.film = k }) { key = ""; Task { await Shelves.more() } } } catch { note = error.localizedDescription } } }
+    func ask() async { guard let h = card.house, !card.debrid.isEmpty, plan.isEmpty else { return }; do { plan = try await Debrid.account(h, card.debrid) } catch { if !Task.isCancelled { note = error.localizedDescription } } }
+}
+/// A place for a key, and the button that tries it.
+private struct Secret: View { let hint: String; @ObservedObject var t: Trying; let go: () -> Void
+    var body: some View { HStack(spacing: 12) { SecureField(hint, text: $t.key, prompt: Text(hint).foregroundStyle(Paper.soft)).textFieldStyle(.plain).labelsHidden().font(.system(size: 16)).onSubmit(go); Word(name: t.busy ? "Checking" : "Connect", off: t.busy || t.key.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty, go: go) }
+        .padding(.leading, 16).padding(.trailing, 7).frame(height: 46).background(Paper.pill.opacity(0.6), in: .capsule).padding(.top, 10) } }
+/// A service of your own that hands films over from its servers.
+private struct DebridSettings: View {
+    @StateObject private var t = Trying(); @AppStorage("debrid.house") private var choice = Debrid.House.torbox
+    var body: some View {
+        Group {
+            if let h = t.card.house, !t.card.debrid.isEmpty { Entry(name: h.name, note: t.plan.isEmpty ? "Connected" : t.plan) { Word(name: "Remove") { if t.put({ $0.house = nil; $0.debrid = "" }) { t.plan = ""; t.note = ""; Debrid.forget() } }.accessibilityLabel("Remove \(h.name)") }
+                Turn(name: "Use Peers as Well", note: "For films \(h.name) doesn\u{2019}t have", on: Binding { t.card.peers } set: { v in _ = t.put { $0.peers = v } }) }
+            else { Pick(name: "Service", all: Debrid.House.allCases.map { ($0, $0.name) }, on: $choice)
+                Entry(name: "Your Key", note: "\(choice.name) shows it in your account.") { Word(name: "Show Me") { NSWorkspace.shared.open(choice.page) }.accessibilityLabel("Open \(choice.name)") }
+                Secret(hint: "Paste your \(choice.name) key", t: t) { t.connect(choice) } }
+            Aside(!t.note.isEmpty ? t.note : t.card.debrid.isEmpty ? "A paid service that has many films ready on its own servers, so they start sooner and don\u{2019}t depend on who shares them. The key stays on this Mac." : t.card.house?.tells == true ? "Versions that \(t.card.house?.name ?? "it") has ready say so, and are preferred." : "\(t.card.house?.name ?? "It") doesn\u{2019}t say beforehand what it has, so it is asked when you press Play.")
+        }.task(id: t.card.house) { await t.ask() }
+    }
+}
+
+/// TMDB, with your own free key.
+private struct FilmSettings: View {
+    @StateObject private var t = Trying()
+    var body: some View {
+        if t.card.film.isEmpty { Entry(name: "TMDB", note: "The key is free with an account there.") { Word(name: "Show Me") { NSWorkspace.shared.open(Tmdb.page) }.accessibilityLabel("Open TMDB") }; Secret(hint: "Paste your TMDB key", t: t) { t.film() } }
+        else { Entry(name: "TMDB", note: "Connected") { Word(name: "Remove") { _ = t.put { $0.film = "" }; t.note = "" }.accessibilityLabel("Remove TMDB") } }
+        Aside(!t.note.isEmpty ? t.note : t.card.film.isEmpty ? "Adds films from more countries, what is trending, better suggestions, everything a person made, and pictures that are missing. Some networks block TMDB\u{2019}s site; its key works in Velvet all the same." : "New rows appear on Home the next time you open Velvet.")
+    }
+}
+
+/// Whose plan answers when you ask Velvet for a film.
+private struct ChatSettings: View {
+    @ObservedObject private var pass = Pass.shared; @ObservedObject private var talks = Usher.shared; @ObservedObject private var brain = Brain.shared
+    var body: some View {
+        if pass.state == .on { Entry(name: pass.name.isEmpty ? "Signed In" : pass.name, note: "Using ChatGPT plan") { Word(name: "Sign Out") { pass.signOut() } }
+            Entry(name: "Plan Usage", note: "See what Velvet has used, and set a limit for it.") { Word(name: "Manage Usage") { NSWorkspace.shared.open(Pass.usage) } }
+            if let m = brain.now {
+                Pick(name: "Model", note: brain.chosen.isEmpty ? "Automatic uses \(m.name) right now." : "Finds your films and edits their trailers.", all: brain.models, on: Binding(get: { brain.all.contains { $0.id == brain.chosen } ? brain.chosen : "" }, set: { brain.chosen = $0 }))
+                Pick(name: "Thinking Time", note: "Longer can choose and cut better. The first film is always planned quickly, so you don’t wait for it. It uses more of your plan.", all: brain.lengths, on: Binding(get: { brain.thinks }, set: { brain.effort = $0 }))
+            } else { Entry(name: "Model", note: "Asking your plan which models it offers.") { EmptyView() }.onAppear { Wire.early() } } }
+        else { Entry(name: "Ask Velvet for a Film", note: "Uses the plan you already have.") { if pass.state == .asking { Word(name: "Cancel") { pass.cancel() } } else { Word(name: "Continue with ChatGPT") { pass.signIn() } } } }
+        Turn(name: "Sounds", note: "While you talk with Velvet", on: Binding { Chime.on } set: { Chime.on = $0; talks.objectWillChange.send() })
+        if !talks.talks.isEmpty { Erase(name: "Delete Conversations", said: talks.talks.count == 1 ? "1 conversation" : "\(talks.talks.count) conversations", button: "Delete", ask: "Delete all conversations with Velvet?", warn: "They are only on this Mac, and can’t be brought back.", off: false) { talks.forget(nil) } }
+        Aside(pass.note.isEmpty ? "What you say, the films Velvet looks at and what you watched lately are sent to OpenAI when you ask. Nothing is sent otherwise. The conversations are kept on this Mac." : pass.note)
+    }
+}
+
 private struct StorageSettings: View {
     @AppStorage(Vault.key) private var kept = -1; @AppStorage("memory") private var memory = 256
     private static let limits = [(-1, "Automatic"), (5, "5 GB"), (10, "10 GB"), (20, "20 GB"), (50, "50 GB"), (100, "100 GB"), (200, "200 GB"), (0, "Don\u{2019}t Save Video")]
@@ -119,7 +176,7 @@ private struct StorageSettings: View {
                 HStack(alignment: .firstTextBaseline, spacing: 8) { Text(used).font(.system(size: 28, weight: .bold)); Text(kept == 0 ? "saved" : "of \(m.formatted(.byteCount(style: .file)))").font(.system(size: 16)).foregroundStyle(Paper.soft) }.monospacedDigit()
                 GeometryReader { g in ZStack(alignment: .leading) { Capsule().fill(Paper.line); Capsule().fill(Paper.ink).frame(width: h == 0 || m <= 0 ? 0 : max(4, g.size.width * min(1, CGFloat(h) / CGFloat(m)))) } }.frame(height: 4).accessibilityHidden(true) }.padding(.horizontal, 16).padding(.top, 7).padding(.bottom, 14)
             Pick(name: "Storage Limit", all: Self.limits.contains { $0.0 == kept } ? Self.limits : Self.limits + [(kept, "\(kept) GB")], on: $kept)
-            Erase(name: "Delete Saved Video", said: "", button: "Delete", ask: "Delete all saved video?", warn: "Titles will load again the next time you play them.", off: h == 0) { DispatchQueue.global(qos: .userInitiated).async { Vault.clear() } }
+            Erase(name: "Delete Saved Video", said: "", button: "Delete", ask: "Delete all saved video?", warn: "Titles will load again the next time you play them.", off: h == 0) { for j in Later.shared.jobs { Later.shared.drop(j.id) }; DispatchQueue.global(qos: .userInitiated).async { Vault.clear() } }
         } }.onChange(of: kept) { _, _ in Vault.setup() }
         Pick(name: "Streaming Buffer", note: "A larger one helps on slower connections, but uses more memory.", all: [(128, "128 MB"), (256, "256 MB"), (512, "512 MB")], on: $memory)
         Aside("Saved video doesn\u{2019}t have to load again. Titles you\u{2019}ve finished are removed first, and at least 4 GB of your disk always stays free.")
@@ -138,5 +195,6 @@ private struct AboutSettings: View {
     var body: some View {
         fact("Velvet", "Version " + (Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String ?? ""))
         fact("Films, Series and People", "Stremio, TMDB"); fact("Season Names", "TVmaze"); fact("Trailers", "Trailerio")
+        Aside("This product uses the TMDB API but is not endorsed or certified by TMDB.")
     }
 }

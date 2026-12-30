@@ -19,6 +19,7 @@ enum Paper {
     static let ink = mix(black(0.86), white(0.95)), soft = mix(black(0.56), white(0.55))            // words, and what is said beside them
     static let line = mix(black(0.12), white(0.16)), edge = mix(black(0.08), white(0.1))            // a line between things, and the rim of a picture
     static let pill = mix(black(0.075), white(0.15)), empty = mix(NSColor(white: 0.92, alpha: 1), NSColor(white: 0.1, alpha: 1))   // the block behind a choice, and a picture's place before it is there
+    static let velvet = mix(NSColor(srgbRed: 0.62, green: 0.07, blue: 0.13, alpha: 1), NSColor(srgbRed: 0.96, green: 0.40, blue: 0.43, alpha: 1))   // the curtain's red, only for where you are: the colours belong to the films
     static let hush = mix(black(0), black(0.5))   // a shadow that only words on a picture need
     static let film = mix(white(0.5), black(0.42)), seam = mix(black(0.1), black(0.4)), fall = mix(black(0.3), black(0.6))   // over the sidebar's material, at its edge, and a shadow
 }

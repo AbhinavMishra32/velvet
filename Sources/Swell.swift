@@ -6,7 +6,7 @@ import MediaToolbox
 /// A jump along the timeline uses the same, only quieter, and there the background of the new place is heard before it can be seen. Back in time it runs backwards. No two changes are quite alike.
 /// Whatever makes the picture wait makes the sound wait too, so the two never come apart.
 final class Swell {
-    static let shared = Swell(); private static let told = ProcessInfo.processInfo.environment["TEST_LAMP"] != nil || ProcessInfo.processInfo.environment["TEST_PART"] == "swell" || ProcessInfo.processInfo.environment["TEST_PART"] == "leap", test = ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil
+    static let shared = Swell(); private static let quiet = ProcessInfo.processInfo.environment["EAR"] != nil; private(set) var level: Float = 0; private static let told = ProcessInfo.processInfo.environment["TEST_LAMP"] != nil || ProcessInfo.processInfo.environment["TEST_PART"] == "swell" || ProcessInfo.processInfo.environment["TEST_PART"] == "leap" || quiet, test = ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil
     private let q = DispatchQueue(label: "swell", qos: .userInitiated), lock = NSLock(); private var engine: AVAudioEngine?, stopping: DispatchWorkItem?, play: Play?, tail: Play?; private(set) var kept: [Float] = []   // kept: tests look at what would be heard
 
     /// A stretch of sound, made even in loudness, with the notes it is in.
@@ -54,9 +54,11 @@ final class Swell {
         init(_ s: Stuff, home: Bool, back: Bool? = nil, jump: Bool = false, mood: Mood = Mood(), light: Float = 1) { self.mood = mood; self.light = light; way = home || jump ? .breath : Self.way(s.weight); force = 0.6 + 0.55 * s.weight; gap = .random(in: 0.38...0.62); last = .random(in: 0.8...1.45); loudness = mood.notes.isEmpty ? [Float](repeating: 1, count: 12) : mood.notes; rng = mood.notes.isEmpty ? 0x9E3779B9 : .random(in: 1 ... .max); self.s = s; self.home = home; self.back = back ?? home; self.jump = jump; level = jump ? 0.34 * min(1, max(0.5, (s.loud / 0.06).squareRoot())) : 1; head = Float(s.head); q = exp(-1 / (48000 * 0.75)); co = Self.strings(s); y1 = .init(repeating: SIMD2(), count: s.notes.count); y2 = y1; lines = [1621, 1973, 2381, 2801, 3307, 3767, 4337, 4943].map { [Float](repeating: 0, count: $0) } }
         private func dice() -> Float { rng ^= rng << 13; rng ^= rng >> 17; rng ^= rng << 5; return Float(rng >> 8) / 16777216 }
         /// The place you are going to, as it really sounds, behind a door that slowly opens. It goes round without a seam until the film's own sound takes over.
-        fileprivate var coming: ([Float], [Float])?; private var now: ([Float], [Float])?, then: ([Float], [Float])?, spent: ([Float], [Float])?, turn = 0, there: Float = 0, dl = SIMD4<Float>(), ajar: Float = 0
+        fileprivate var coming: ([Float], [Float])?; private var waits: ([Float], [Float])?, now: ([Float], [Float])?, then: ([Float], [Float])?, spent: ([Float], [Float])?, turn = 0, there: Float = 0, dl = SIMD4<Float>(), ajar: Float = 0
+        /// `coming` is written by another thread. It is only taken over under the lock, and belongs to the sound alone from then on.
+        fileprivate func fetch() { if let c = coming { waits = c; coming = nil } }
         func place(_ n: Int, _ L: UnsafeMutablePointer<Float>, _ R: UnsafeMutablePointer<Float>) {
-            if now == nil, let c = coming { now = c; coming = nil; turn = 0 }; guard let a = now else { return }; let count = a.0.count, over = min(57600, count / 3); if then == nil, let c = coming, turn < count - over { then = c; coming = nil }; let after = then ?? a, one: Float = 1 / 48000
+            if now == nil, let c = waits { now = c; waits = nil; turn = 0 }; guard let a = now else { return }; let count = a.0.count, over = min(57600, count / 3); if then == nil, let c = waits, turn < count - over { then = c; waits = nil }; let after = then ?? a, one: Float = 1 / 48000
             let deep = min(1, max(0, (b - 0.6) / 0.3)), seen = min(1, h / 0.4)
             let want: Float = ended || h > 0.85 ? 0 : max(0.22 * deep * deep * (3 - 2 * deep), seen * seen * (3 - 2 * seen)); var last = false   // only a breath of it once the old scene has dissolved. It swells as the new one begins to show, never before the picture
             a.0.withUnsafeBufferPointer { al in a.1.withUnsafeBufferPointer { ar in after.0.withUnsafeBufferPointer { bl in after.1.withUnsafeBufferPointer { br in for i in 0..<n {
@@ -109,7 +111,9 @@ final class Swell {
     /// The last seconds that ran, or nothing if there were too few.
     func heard(_ it: AVPlayerItem?) -> ([Float], [Float], Double)? { guard let it, let g = lock.withLock({ films.object(forKey: it) }) else { return nil }; let x = Self.read(g); return Double(x.0.count) > x.2 * 2.2 ? x : nil }
     private func listen(_ it: AVPlayerItem, _ g: Ring, plain: Bool) {
-        Task.detached { guard let t = try? await it.asset.loadTracks(withMediaType: .audio).first else { return }
+        Task.detached { var t = try? await it.asset.loadTracks(withMediaType: .audio).first
+            if t == nil, !plain { for _ in 0..<60 { t = await MainActor.run { it.tracks.lazy.compactMap(\.assetTrack).first { $0.mediaType == .audio } }; if t != nil { break }; try? await Task.sleep(for: .milliseconds(200)) } }   // a stream has its sound only once it runs
+            guard let t else { return }
             if plain { guard let f = try? await t.load(.formatDescriptions).first, let d = CMAudioFormatDescriptionGetStreamBasicDescription(f), d.pointee.mChannelsPerFrame <= 2 else { return } }
             var c = MTAudioProcessingTapCallbacks(version: kMTAudioProcessingTapCallbacksVersion_0, clientInfo: Unmanaged.passRetained(g).toOpaque(), init: { _, i, o in o.pointee = i }, finalize: { Unmanaged<Ring>.fromOpaque(MTAudioProcessingTapGetStorage($0)).release() },
                 prepare: { t, _, f in let g = Unmanaged<Ring>.fromOpaque(MTAudioProcessingTapGetStorage(t)).takeUnretainedValue(), d = f.pointee; g.rate = d.mSampleRate; g.own = d.mFormatFlags & kAudioFormatFlagIsFloat != 0 && d.mBitsPerChannel == 32 && d.mFormatFlags & kAudioFormatFlagIsNonInterleaved != 0 }, unprepare: nil,
@@ -128,10 +132,13 @@ final class Swell {
 
     // MARK: Following the picture
     /// Gets the output ready while the film loads, so the sound is there with the first frame of the lens.
-    func warm() { q.async { self.stopping?.cancel(); let w = DispatchWorkItem { [weak self] in guard let self else { return }; if self.lock.withLock({ self.play != nil }) { return self.warm() }; self.engine?.stop(); self.engine = nil }; self.stopping = w; self.q.asyncAfter(deadline: .now() + 12, execute: w); guard self.engine == nil else { return }
+    func warm() { q.async { self.stopping?.cancel(); let w = DispatchWorkItem { [weak self] in guard let self else { return }; if self.lock.withLock({ self.play != nil }) { return self.warm() }; self.engine?.stop(); self.engine = nil }; self.stopping = w; self.q.asyncAfter(deadline: .now() + 12, execute: w); guard self.engine?.isRunning != true else { return }; self.engine?.stop(); self.engine = nil   // one that something else has stopped would stay silent
         let e = AVAudioEngine(), f = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!, s = AVAudioSourceNode(format: f) { [unowned self] _, _, n, out in let b = UnsafeMutableAudioBufferListPointer(out), l = b[0].mData!.assumingMemoryBound(to: Float.self), r = b[1].mData!.assumingMemoryBound(to: Float.self); memset(l, 0, Int(n) * 4); memset(r, 0, Int(n) * 4)
-            self.lock.lock(); let p = self.play, o = self.tail; if let p, let b = p.given { p.given = nil; p.take(b) }; self.lock.unlock(); if let o { o.render(Int(n), l, r); if o.over { self.lock.lock(); if self.tail === o { self.tail = nil }; self.lock.unlock() } }; if p != nil || o != nil { if let p { p.render(Int(n), l, r); if p.over { self.lock.lock(); if self.play === p { self.play = nil }; self.lock.unlock() } }; if Self.test { for i in 0..<Int(n) { self.kept.append(l[i]); self.kept.append(r[i]) } } }; return noErr }
-        e.attach(s); e.connect(s, to: e.mainMixerNode, format: f); if Self.test { e.mainMixerNode.outputVolume = 0; self.kept.reserveCapacity(48000 * 2 * 30) }; e.prepare(); if (try? e.start()) != nil { self.engine = e }; if self.voice == nil { self.voice = Voice() } } }
+            self.lock.lock(); let p = self.play, o = self.tail; if let p { if let b = p.given { p.given = nil; p.take(b) }; p.fetch() }; self.lock.unlock(); if let o { o.render(Int(n), l, r); if o.over { self.lock.lock(); if self.tail === o { self.tail = nil }; self.lock.unlock() } }; if p != nil || o != nil { if let p { p.render(Int(n), l, r); if p.over { self.lock.lock(); if self.play === p { self.play = nil }; self.lock.unlock() } }; if Self.test { for i in 0..<Int(n) { self.kept.append(l[i]); self.kept.append(r[i]) } } }; if Self.quiet { self.level = (0..<Int(n)).reduce(Float(0)) { max($0, abs(l[$1])) } }; return noErr }
+        e.attach(s); e.connect(s, to: e.mainMixerNode, format: f); if Self.quiet { e.mainMixerNode.outputVolume = 0 }; if let h = self.changed { NotificationCenter.default.removeObserver(h) }; self.changed = NotificationCenter.default.addObserver(forName: .AVAudioEngineConfigurationChange, object: e, queue: nil) { [weak self] _ in self?.again() }; if Self.test { e.mainMixerNode.outputVolume = 0; self.kept.reserveCapacity(48000 * 2 * 30) }; e.prepare(); if (try? e.start()) != nil { self.engine = e }; if self.voice == nil { self.voice = Voice() } } }
+    private var changed: NSObjectProtocol?
+    /// Other headphones, or the device giving its sound to a film, stop the output. It goes on where it was.
+    private func again() { q.async { guard let e = self.engine, !e.isRunning else { return }; if Self.told { print("swell: the output was stopped, on again") }; e.prepare(); try? e.start() } }
     /// `film`: a few seconds of the film's own sound, for the way back or when there is no trailer.
     /// `jump`: along the timeline, out of nothing but the film itself. `back`: back in time.
     /// Jump after jump, the sound would only be in the way. Within two seconds of the last one there is just a breath of it, after five it is all there.
@@ -146,6 +153,8 @@ final class Swell {
     /// The background of the place you are going to, a few seconds of it, before there is a picture of it. Voices are taken out. More of it can come later.
     func room(_ x: ([Float], [Float], Double)) { q.async { let j = Date(); if self.voice == nil { self.voice = Voice() }; guard let v = self.voice, x.0.count > 60000 else { return }; var (l, r) = v.around(x.0, x.1); _ = Voice.soften(&l, &r); guard l.count > 60000 else { return }; let e = (stride(from: 0, to: l.count, by: 3).reduce(Float(0)) { $0 + l[$1] * l[$1] + r[$1] * r[$1] } / Float(l.count / 3 * 2)).squareRoot()
         self.lock.withLock { if let p = self.play, !p.ended { p.coming = (l, r) } }; if Self.told { print(String(format: "swell: the new place can be heard, %.1f s of it without voices out of %.1f, %.0f dB, after %.0f ms", Double(l.count) / 48000, Double(x.0.count) / 48000, 20 * log10(max(1e-6, e)), -j.timeIntervalSinceNow * 1000)) } } }
-    func end() { lock.withLock { play?.ended = true } }
+    func end() { lock.withLock { play?.ended = true }; rest() }
+    /// A silent output still costs power. Three seconds after the last echo it is switched off, unless another change has begun.
+    private func rest() { q.asyncAfter(deadline: .now() + 3) { [self] in guard engine != nil else { return }; let (p, t) = lock.withLock { (play, tail) }; if p == nil, t == nil { stopping?.cancel(); engine?.stop(); engine = nil } else if p?.ended != false { rest() } } }
     var sounding: Bool { lock.withLock { play != nil } }
 }

@@ -32,7 +32,7 @@ final class Opening: NSView, CAMetalDisplayLinkDelegate {
         DispatchQueue.main.asyncAfter(deadline: .now() + long + 2) { [weak self] in self?.end() }                                                    // a covered window gets no pictures, and must not stay dark
     }
     private func hurry() { gate.withLock { let t = CACurrentMediaTime() - began + skip; if began > 0, t < dive { skip += dive - t } } }
-    private func end() { guard !gate.withLock({ let o = over; over = true; return o }) else { return }; if let watch { NSEvent.removeMonitor(watch) }; if !told { told = true; parting() }; removeFromSuperview(); finished() }
+    func end() { guard !gate.withLock({ let o = over; over = true; return o }) else { return }; if let watch { NSEvent.removeMonitor(watch) }; if !told { told = true; parting() }; removeFromSuperview(); finished() }
     func metalDisplayLink(_ k: CAMetalDisplayLink, needsUpdate u: CAMetalDisplayLink.Update) {
         let now = u.targetPresentationTimestamp, t: Double? = gate.withLock { if over { return nil }; if began == 0 { began = now }; beats.append(now); return now - began + skip }; guard let t else { return }
         if t >= dive, !told { told = true; DispatchQueue.main.async { self.parting() } }

@@ -1,0 +1,22 @@
+{
+  "fill" : "system-dark",
+  "groups" : [
+    {
+      "layers" : [
+        {
+          "glass" : true,
+          "image-name-specializations" : [
+            { "value" : "screen.png" },
+            { "appearance" : "tinted", "value" : "screen-mono.png" }
+          ],
+          "name" : "screen",
+          "position" : { "scale" : 0.5, "translation-in-points" : [ 0, 0 ] }
+        }
+      ],
+      "shadow" : { "kind" : "layer-color", "opacity" : 0.3 },
+      "specular" : true,
+      "translucency" : { "enabled" : true, "value" : 0.3 }
+    }
+  ],
+  "supported-platforms" : { "squares" : "shared" }
+}

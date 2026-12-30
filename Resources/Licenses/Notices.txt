@@ -16,6 +16,10 @@ Depth Anything V2 Small (Core ML)
 Lihe Yang et al. Licensed under the Apache License 2.0: see Apache-2.0.txt.
 https://github.com/DepthAnything/Depth-Anything-V2
 
+truehdd and SpatialAudioBridge
+Velvet's own TrueHD decoder and Atmos placement were written with the help of these two projects. Both are licensed under the Apache License 2.0: see Apache-2.0.txt.
+https://github.com/truehdd/truehdd
+
 libtorrent (modified)
 Copyright (c) 2003-2020, Arvid Norberg and contributors. All rights reserved.
 https://libtorrent.org

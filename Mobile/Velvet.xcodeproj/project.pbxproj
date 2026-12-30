@@ -1,0 +1,273 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 77;
+	objects = {
+
+/* Begin PBXFileReference section */
+		000000000000000000AC0003 /* Velvet.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = Velvet.app; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXFileSystemSynchronizedRootGroup section */
+		000000000000000000AC000F /* App */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = App;
+			sourceTree = "<group>";
+		};
+		000000000000000000AC0010 /* Shared */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Shared;
+			sourceTree = "<group>";
+		};
+		000000000000000000AC0011 /* Phone */ = {
+			isa = PBXFileSystemSynchronizedRootGroup;
+			path = Phone;
+			sourceTree = "<group>";
+		};
+/* End PBXFileSystemSynchronizedRootGroup section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		000000000000000000AC0006 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		000000000000000000AC0001 = {
+			isa = PBXGroup;
+			children = (
+				000000000000000000AC000F /* App */,
+				000000000000000000AC0010 /* Shared */,
+				000000000000000000AC0011 /* Phone */,
+				000000000000000000AC0002 /* Products */,
+			);
+			sourceTree = "<group>";
+		};
+		000000000000000000AC0002 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				000000000000000000AC0003 /* Velvet.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		000000000000000000AC0004 /* Velvet */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = 000000000000000000AC000A /* Build configuration list for PBXNativeTarget "Velvet" */;
+			buildPhases = (
+				000000000000000000AC0005 /* Sources */,
+				000000000000000000AC0006 /* Frameworks */,
+				000000000000000000AC0007 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+			);
+			fileSystemSynchronizedGroups = (
+				000000000000000000AC000F /* App */,
+				000000000000000000AC0010 /* Shared */,
+				000000000000000000AC0011 /* Phone */,
+			);
+			name = Velvet;
+			productName = Velvet;
+			productReference = 000000000000000000AC0003 /* Velvet.app */;
+			productType = "com.apple.product-type.application";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		000000000000000000AC0000 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				BuildIndependentTargetsInParallel = 1;
+				LastUpgradeCheck = 2730;
+			};
+			buildConfigurationList = 000000000000000000AC0008 /* Build configuration list for PBXProject "Velvet" */;
+			developmentRegion = en;
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				en,
+				Base,
+			);
+			mainGroup = 000000000000000000AC0001;
+			preferredProjectObjectVersion = 77;
+			productRefGroup = 000000000000000000AC0002 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				000000000000000000AC0004 /* Velvet */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		000000000000000000AC0007 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		000000000000000000AC0005 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		000000000000000000AC000B /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				ONLY_ACTIVE_ARCH = YES;
+				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Debug;
+		};
+		000000000000000000AC000C /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				CLANG_ENABLE_MODULES = YES;
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				ENABLE_USER_SCRIPT_SANDBOXING = NO;
+				IPHONEOS_DEPLOYMENT_TARGET = 27.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+				SWIFT_OPTIMIZATION_LEVEL = "-O";
+				SWIFT_VERSION = 5.0;
+			};
+			name = Release;
+		};
+		000000000000000000AC000D /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				OTHER_LDFLAGS = (
+					"$(VELVET_ENGINE)/stream.o",
+					"$(VELVET_ENGINE)/remux.o",
+					"$(VELVET_ENGINE)/curl.o",
+					"$(VELVET_ENGINE)/lib/libtorrent-ac.a",
+					"$(VELVET_ENGINE)/lib/libssl.a",
+					"$(VELVET_ENGINE)/lib/libcrypto.a",
+					"$(VELVET_ENGINE)/lib/libavformat.a",
+					"$(VELVET_ENGINE)/lib/libavcodec.a",
+					"$(VELVET_ENGINE)/lib/libswresample.a",
+					"$(VELVET_ENGINE)/lib/libavutil.a",
+					"-lc++",
+					"-lz",
+					"-framework",
+					SystemConfiguration,
+					"-framework",
+					CoreFoundation,
+					"-framework",
+					Security,
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VELVET_ID:default=local.velvet.mobile)";
+				PRODUCT_MODULE_NAME = VelvetMobile;
+				PRODUCT_NAME = Velvet;
+				SUPPORTED_PLATFORMS = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_OBJC_BRIDGING_HEADER = Engine/bridge.h;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VELVET_ENGINE = /Volumes/T7_MAC/solinext/ios_dev/engine/ios;
+			};
+			name = Debug;
+		};
+		000000000000000000AC000E /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon;
+				CODE_SIGN_STYLE = Automatic;
+				CURRENT_PROJECT_VERSION = 1;
+				DEAD_CODE_STRIPPING = YES;
+				INFOPLIST_FILE = Info.plist;
+				LD_RUNPATH_SEARCH_PATHS = (
+					"$(inherited)",
+					"@executable_path/Frameworks",
+				);
+				MARKETING_VERSION = 0.1;
+				OTHER_LDFLAGS = (
+					"$(VELVET_ENGINE)/stream.o",
+					"$(VELVET_ENGINE)/remux.o",
+					"$(VELVET_ENGINE)/curl.o",
+					"$(VELVET_ENGINE)/lib/libtorrent-ac.a",
+					"$(VELVET_ENGINE)/lib/libssl.a",
+					"$(VELVET_ENGINE)/lib/libcrypto.a",
+					"$(VELVET_ENGINE)/lib/libavformat.a",
+					"$(VELVET_ENGINE)/lib/libavcodec.a",
+					"$(VELVET_ENGINE)/lib/libswresample.a",
+					"$(VELVET_ENGINE)/lib/libavutil.a",
+					"-lc++",
+					"-lz",
+					"-framework",
+					SystemConfiguration,
+					"-framework",
+					CoreFoundation,
+					"-framework",
+					Security,
+				);
+				PRODUCT_BUNDLE_IDENTIFIER = "$(VELVET_ID:default=local.velvet.mobile)";
+				PRODUCT_MODULE_NAME = VelvetMobile;
+				PRODUCT_NAME = Velvet;
+				SUPPORTED_PLATFORMS = iphoneos;
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_OBJC_BRIDGING_HEADER = Engine/bridge.h;
+				TARGETED_DEVICE_FAMILY = "1,2";
+				VELVET_ENGINE = /Volumes/T7_MAC/solinext/ios_dev/engine/ios;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		000000000000000000AC0008 /* Build configuration list for PBXProject "Velvet" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				000000000000000000AC000B /* Debug */,
+				000000000000000000AC000C /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		000000000000000000AC000A /* Build configuration list for PBXNativeTarget "Velvet" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				000000000000000000AC000D /* Debug */,
+				000000000000000000AC000E /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = 000000000000000000AC0000 /* Project object */;
+}

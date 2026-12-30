@@ -1,0 +1,15 @@
+name: Something's wrong
+description: A crash, a glitch, or a film that won't play properly
+labels: [bug]
+body:
+  - type: textarea
+    attributes: { label: What happened?, description: "What you did, what you expected and what you saw. Leave out add-on links and keys: they can contain your account." }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Velvet version, placeholder: "1.1" }
+    validations: { required: true }
+  - type: input
+    attributes: { label: Mac and macOS version, placeholder: "MacBook Air M2, macOS 27.3" }
+    validations: { required: true }
+  - type: textarea
+    attributes: { label: Screenshot or recording }

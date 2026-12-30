@@ -8,15 +8,17 @@ enum Tools {
 }
 
 struct Media {
-    var source: String, duration: Double, videoCodec = "", width = 0, height = 0, fps = 0.0, range = "SDR", dolbyVision = 0, dvCompat = 0
+    var source: String, duration: Double, videoCodec = "", width = 0, height = 0, fps = 0.0, range = "SDR", dolbyVision = 0, dvCompat = 0, dvLevel = 6
     var audioIndex = 0, audioCodec = "", channels = 0, isAtmos = false
     var audios: [Track] = [], texts: [Track] = []
     var marks: [(Double, Int)] = []   // every seek point: time, position in the file
+    /// Whether Apple's players show this kind of Dolby Vision. Only then are the pieces marked as such, and the mark has to be asked for on the pieces themselves: without it the film is ordinary HDR. Discs (profile 7) keep their second layer to themselves and stay HDR10.
+    var dolby: Bool { dolbyVision == 5 || dolbyVision == 8 && (dvCompat == 1 || dvCompat == 4) }
     struct Chapter { let from: Double, to: Double, name: String }; var chapters: [Chapter] = []   // as the file names them
     var cuts: [Double] = []   // segment start times; every one is a real keyframe
 
     static func open(_ source: String) async throws -> Media {
-        async let cues = MKVCues.load(source)
+        async let cues = matroska(source) ? MKVCues.load(source) : []
         let j = try await probe(source)
         guard let streams = j["streams"] as? [[String: Any]] else { throw Failure("This file could not be read.") }
         var m = Media(source: source, duration: Double((j["format"] as? [String: Any])?["duration"] as? String ?? "") ?? 0)
@@ -31,7 +33,8 @@ struct Media {
         m.dolbyVision = side.compactMap { $0["dv_profile"] as? Int }.first ?? 0
         if m.dolbyVision == 5 { m.range = "PQ" }   // its colours carry no usual label, but they are HDR
         m.dvCompat = side.compactMap { $0["dv_bl_signal_compatibility_id"] as? Int }.first ?? 0
-        let playable = streams.filter { $0["codec_type"] as? String == "audio" && ["eac3", "ac3", "aac", "alac"].contains($0["codec_name"] as? String ?? "") }
+        m.dvLevel = side.compactMap { $0["dv_level"] as? Int }.first { $0 > 0 } ?? 6
+        let playable = streams.filter { $0["codec_type"] as? String == "audio" && (["eac3", "ac3", "aac", "alac", "flac", "opus"].contains($0["codec_name"] as? String ?? "") || Disc.opens($0["codec_name"] as? String ?? "")) }
         // Keep the file's default language, but prefer its Atmos track.
         func lang(_ s: [String: Any]) -> String { (s["tags"] as? [String: Any])?["language"] as? String ?? "" }
         func atmos(_ s: [String: Any]) -> Bool { (s["profile"] as? String ?? "").contains("Atmos") }
@@ -42,17 +45,30 @@ struct Media {
         let liked = UserDefaults.standard.string(forKey: "audioLanguage") ?? ""
         func talk(_ s: [String: Any]) -> Bool { let d = s["disposition"] as? [String: Int], n = tag(s, "title").lowercased(); return d?["comment"] == 1 || d?["visual_impaired"] == 1 || n.contains("commentary") || n.contains("descriptive") || n.contains("audio description") }
         let real = playable.filter { !talk($0) }, sounds = streams.filter { $0["codec_type"] as? String == "audio" }, own = sounds.first { ($0["disposition"] as? [String: Int])?["default"] == 1 } ?? sounds.first   // the film's own language, even if that very track can't be played
+        if !sounds.isEmpty {   // a silent film has no sound to choose
         guard let base = real.first(where: { Track.same(lang($0), liked) }) ?? real.first(where: { s in own.map { lang($0) == lang(s) } ?? false }) ?? real.first ?? playable.first else { throw Failure("This audio format isn't supported yet.") }
-        func worth(_ s: [String: Any]) -> Int { (atmos(s) ? 1000 : 0) + (s["channels"] as? Int ?? 2) * 10 + (["alac": 3, "eac3": 2, "aac": 1][s["codec_name"] as? String ?? ""] ?? 0) }
+        func worth(_ s: [String: Any]) -> Int { (atmos(s) ? 1000 : 0) + (s["channels"] as? Int ?? 2) * 10 + (["alac": 3, "flac": 3, "eac3": 2, "aac": 1][s["codec_name"] as? String ?? ""] ?? 0) }
         let a = real.filter { lang($0) == lang(base) }.reduce(base) { worth($1) > worth($0) ? $1 : $0 }
-        m.audioIndex = a["index"] as? Int ?? 1; m.audioCodec = a["codec_name"] as? String ?? ""; m.channels = a["channels"] as? Int ?? 2; m.isAtmos = atmos(a)
+        m.audioIndex = a["index"] as? Int ?? 1; m.audioCodec = a["codec_name"] as? String ?? ""; m.channels = a["channels"] as? Int ?? 2; m.isAtmos = atmos(a) } else { m.audioIndex = -1 }
         m.chapters = (j["chapters"] as? [[String: Any]] ?? []).compactMap { c in guard let a = Double(c["start_time"] as? String ?? ""), let b = Double(c["end_time"] as? String ?? ""), let n = (c["tags"] as? [String: Any])?["title"] as? String else { return nil }; return Chapter(from: a, to: b, name: n) }
-        m.marks = try await cues.filter { $0.0 < m.duration }; let keys = m.marks.map(\.0)
+        var found = (try? await cues) ?? []; if found.isEmpty { if source.hasPrefix("/") { found = await scan(source) } else { found = try await cues } }; m.marks = found.filter { $0.0 < m.duration }; let keys = m.marks.map(\.0)
         guard let first = keys.first, m.duration > 0 else { throw Failure("This file has no seek index.") }
         m.cuts = [first]; for k in keys where k - m.cuts.last! >= 4 { m.cuts.append(k) }
         return m
     }
 
+    /// Told by its first bytes, not by its name. What is behind an address counts as one, as it always has.
+    static func matroska(_ s: String) -> Bool { guard s.hasPrefix("/") else { return true }; guard let h = FileHandle(forReadingAtPath: s) else { return false }; defer { try? h.close() }; return (try? h.read(upToCount: 4)) == Data([0x1A, 0x45, 0xDF, 0xA3]) }
+    /// A file on this Mac without an index of its own is read through once.
+    private static func scan(_ s: String) async -> [(Double, Int)] {
+        await Task.detached {
+            let p = Process(), o = Pipe(); p.executableURL = Tools.ffprobe; p.arguments = ["-v", "error", "-select_streams", "V:0", "-show_entries", "packet=pts_time,pos,flags", "-of", "compact=p=0:nk=0", s]; p.standardOutput = o; p.standardError = FileHandle.nullDevice
+            guard (try? p.run()) != nil else { return [] }; var out: [(Double, Int)] = [], rest = Data(); let h = o.fileHandleForReading
+            func line(_ l: Data) { let f = String(decoding: l, as: UTF8.self).split(separator: "|").reduce(into: [String: String]()) { d, x in let k = x.split(separator: "=", maxSplits: 1); if k.count == 2 { d[String(k[0])] = String(k[1]) } }; if f["flags"]?.hasPrefix("K") == true, let t = Double(f["pts_time"] ?? "") { out.append((t, Int(f["pos"] ?? "") ?? 0)) } }
+            while true { let d = h.availableData; if d.isEmpty { break }; rest += d; while let i = rest.firstIndex(of: 10) { line(rest[rest.startIndex..<i]); rest = rest[(i + 1)...] }; rest = Data(rest) }
+            p.waitUntilExit(); return out.sorted { $0.0 < $1.0 }
+        }.value
+    }
     /// Chooses the sound track to repackage.
     mutating func use(_ t: Track) { audioIndex = t.index; audioCodec = t.codec; channels = t.channels; isAtmos = t.atmos }
     private static func probe(_ s: String) async throws -> [String: Any] {

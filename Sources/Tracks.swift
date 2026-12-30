@@ -5,7 +5,7 @@ import AVFoundation
 struct Track: Identifiable, Equatable {
     let id: String; var index = 0, codec = "", channels = 0, atmos = false, lang = "", note = "", link: String? = nil, ok = true
     var name: String { lang.isEmpty || lang == "und" ? (note.isEmpty ? "Unknown language" : note) : Track.language(lang) }
-    var format: String { atmos ? "Dolby Atmos" : codec == "dts" ? "DTS" : codec == "truehd" ? "TrueHD" : channels == 8 ? "7.1 Surround" : channels > 2 ? "5.1 Surround" : channels == 1 ? "Mono" : "Stereo" }
+    var format: String { atmos ? "Dolby Atmos" : channels > 6 ? "7.1" : channels > 2 ? "5.1" : channels == 1 ? "Mono" : "Stereo" }
     static func language(_ c: String) -> String { Locale.current.localizedString(forLanguageCode: Locale.Language(identifier: c).languageCode?.identifier ?? c)?.localizedCapitalized ?? c.uppercased() }
     static func same(_ a: String, _ b: String) -> Bool { !a.isEmpty && !b.isEmpty && language(a) == language(b) }
 }
@@ -75,7 +75,7 @@ struct TrackList: View {
             if spatial { if stage > 250 { StageView(tall: stage - 112).padding(.horizontal, 18).padding(.bottom, 10) }; StageSliders().padding(.horizontal, 24).padding(.bottom, 10); switcher("Stereo", Binding(get: { space == "stereo" }, set: { v in withAnimation(Motion.small) { model.space(v ? "stereo" : "full") } })) }
             else if kind == .audio, model.roomy { Choice(all: [("full", "Surround"), ("stereo", "Stereo")], on: space == "stereo" ? "stereo" : "full") { v in model.space(v) }.padding(.horizontal, 18).frame(height: 50, alignment: .top) }
             if kind == .text { ScrollView { LazyVStack(alignment: .leading, spacing: 2) {
-                if !model.audios.isEmpty { part("Audio"); ForEach(model.audios) { t in Platter(on: model.audio == t.id, enabled: t.ok, tap: { model.hear(t) }) { label(t.name, [t.format, t.ok ? "" : "not supported yet", t.note].filter { !$0.isEmpty && $0 != t.name }.joined(separator: "  ·  "), model.audio == t.id) } } }
+                if !model.audios.isEmpty { part("Audio"); ForEach(model.audios) { t in Platter(on: model.audio == t.id, enabled: t.ok, tap: { model.hear(t) }) { label(t.name, seal: Seal.of(t.codec), [t.format, t.ok ? "" : "not supported yet", t.note].filter { !$0.isEmpty && $0 != t.name }.joined(separator: "  ·  "), model.audio == t.id) } } }
                 Group {
                     part("Subtitles")
                     Platter(on: model.text == nil, tap: { model.read(nil) }) { label("Off", "", model.text == nil) }
@@ -92,7 +92,7 @@ struct TrackList: View {
     func part(_ n: String) -> some View { Text(n).font(.system(size: 13, weight: .semibold)).foregroundStyle(.secondary).padding(.leading, 16).padding(.top, 10).padding(.bottom, 4) }
     func switcher(_ n: String, _ on: Binding<Bool>) -> some View { Toggle(isOn: on) { Text(n).font(.system(size: 15, weight: .medium)).frame(maxWidth: .infinity, alignment: .leading) }.toggleStyle(.switch).padding(.horizontal, 24).frame(height: 52) }
     func step(_ i: String, _ d: Double, _ help: String) -> some View { Button { c.shift += d } label: { Image(systemName: i).font(.system(size: 11, weight: .bold)).frame(width: 30, height: 28).contentShape(Rectangle()) }.buttonStyle(.plain).help(help) }
-    func label(_ a: String, _ b: String, _ on: Bool) -> some View {
-        HStack { VStack(alignment: .leading, spacing: 2) { Text(a).font(.system(size: 15, weight: .medium)).lineLimit(1); if !b.isEmpty { Text(b).font(.system(size: 12)).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle) } }; Spacer(minLength: 8); if on { Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)) } }.accessibilityAddTraits(on ? .isSelected : [])
+    func label(_ a: String, seal: String = "", _ b: String, _ on: Bool) -> some View {
+        HStack { VStack(alignment: .leading, spacing: 2) { Text(a).font(.system(size: 15, weight: .medium)).lineLimit(1); if !b.isEmpty || !seal.isEmpty { HStack(spacing: 7) { if !seal.isEmpty { Seal(name: seal) }; Text(b).font(.system(size: 12)).lineLimit(1).truncationMode(.middle) }.foregroundStyle(.secondary) } }; Spacer(minLength: 8); if on { Image(systemName: "checkmark").font(.system(size: 13, weight: .bold)) } }.accessibilityAddTraits(on ? .isSelected : [])
     }
 }

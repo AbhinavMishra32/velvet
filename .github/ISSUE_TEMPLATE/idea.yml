@@ -1,0 +1,7 @@
+name: An idea
+description: Something that would make movie night better
+labels: [enhancement]
+body:
+  - type: textarea
+    attributes: { label: What would you like?, description: "Start with the moment it would help, then the idea." }
+    validations: { required: true }

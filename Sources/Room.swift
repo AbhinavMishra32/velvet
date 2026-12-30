@@ -36,15 +36,15 @@ import SwiftUI
         guard parting == nil else { return }
         guard let e = m.engine else { return await tune(i) }   // Apple's player reads the file itself: the stage goes right into it
         let id = ObjectIdentifier(e); guard refused != id else { return }
-        if of != id { guard later.timeIntervalSinceNow < 0 else { return }; told = "looking"; cut(); track?.close(); track = nil; second = nil; let t = m.clock, long = m.duration, head = e.head; guard let d = await Task.detached(operation: { e.bits(t) }).value else { told = "waiting for film"; return }
-            let k = await Task.detached(operation: { Track12(d, head: head, long: long) { [weak e] t in e?.bits(t) } }).value; guard m.engine === e else { k?.close(); return }
+        if of != id { guard later.timeIntervalSinceNow < 0 else { return }; told = "looking"; cut(); track?.close(); track = nil; second = nil; let t = m.clock, long = m.duration, head = e.head, disc = e.disc; guard let d = await Task.detached(operation: { disc == nil ? e.bits(t) : Data() }).value else { told = "waiting for film"; return }
+            let k = await Task.detached(operation: { if let disc { return Track12(disc, long: long) }; return Track12(d, head: head, long: long) { [weak e] t in e?.bits(t) } }).value; guard m.engine === e else { k?.close(); return }
             guard let k else { later = Date() + 0.7; if Track12.early { told = "too little here to begin"; return }; tries += 1; told = "doesn't fit, try \(tries)"; if tries > 5 { refused = id; fits = false }; return }; tries = 0
             let h = Scape.Holder(place), j = AVPlayerItem(asset: k.asset); j.allowedAudioSpatializationFormats = .monoStereoAndMultichannel; guard let t = try? await k.asset.loadTracks(withMediaType: .audio).first else { k.close(); later = Date() + 1; tries += 1; told = "no track, try \(tries)"; if tries > 5 { refused = id; fits = false }; return }
             j.audioMix = Scape.mix(t, h); j.audioTimePitchAlgorithm = .varispeed; j.preferredForwardBufferDuration = 2; let q = AVPlayer(playerItem: j); q.volume = 0; q.isMuted = p.isMuted; q.sourceClock = CMClockGetHostTimeClock(); q.automaticallyWaitsToMinimizeStalling = false; q.preventsDisplaySleepDuringVideoPlayback = false; for _ in 0..<100 where j.status == .unknown { try? await Task.sleep(for: .milliseconds(20)) }
-            guard j.status == .readyToPlay, m.engine === e else { told = "not playable \(j.status.rawValue) \(j.error?.localizedDescription ?? "")"; k.close(); later = Date() + 1; tries += 1; if tries > 5 { refused = id; fits = false }; return }; of = id; track = k; second = q; hold = h; fits = true; told = "ready" }
+            guard j.status == .readyToPlay, m.engine === e else { told = "not playable \(j.status.rawValue) \(j.error?.localizedDescription ?? "")"; k.close(); later = Date() + 1; tries += 1; if tries > 5 { refused = id; fits = false }; return }; of = id; track = k; second = q; hold = h; told = "ready" }
         guard let q = second, let k = track else { return }
         if live, carries != Self.ours { carries = Self.ours; told = carries ? "ours is heard" : "ours runs unheard"; await glide(carries ? 1 : 0, 0.12) }
-        if live { guard let d = apart(p, q, k), let hold, q.timeControlStatus == .playing, abs(d - hold.holds) < 0.02 else { if Self.trace { print("ROOM lost its step:", (apart(p, q, k) ?? -1) * 1000) }; told = "lost its step"; await glide(0, 0.06); cut(); return }
+        if live { guard let d = apart(p, q, k), let hold, q.timeControlStatus == .playing, abs(d - hold.holds) < 0.02 else { if Self.trace { print("ROOM lost its step:", (apart(p, q, k) ?? -1) * 1000) }; told = q.timeControlStatus != .playing ? "ran dry" : String(format: "lost its step by %.0f ms", ((apart(p, q, k) ?? 9) - (self.hold?.holds ?? 0)) * 1000); await glide(0, 0.06); cut(); return }
             gap += (d - gap) * 0.05; if Self.trace { drift.append(d - hold.holds) }; if abs(gap - hold.holds) > 0.0007 { hold.hold(gap, now: false) }; return }   // two clocks never run quite alike
         await join(m, p, q, k)
     }
@@ -79,7 +79,10 @@ import SwiftUI
         while -began.timeIntervalSinceNow < max(0, left) + 0.8 { try? await Task.sleep(for: .milliseconds(60)); guard m.steady, m.turn == mine, parting == nil else { q.pause(); return }; guard let d = apart(p, q, k) else { continue }; hints.append(String(format: "%.0f", d * 1000)); last.append(d); if last.count > 5 { last.removeFirst() }
             if last.count == 5, last.max()! - last.min()! < 0.002, last[0] > 0.004, last[0] < 0.48, -began.timeIntervalSinceNow > left + 0.2 { good = last.sorted()[2]; break } }
         if Self.trace { print("ROOM", good.map { String(format: "early by %.1f ms", $0 * 1000) } ?? "didn't settle", String(format: "film ready %.2f, all %.2f s, left %.2f:", t1, -from.timeIntervalSinceNow, left), hints.joined(separator: " ")) }
-        guard let good, let hold else { told = "didn't settle"; q.pause(); return }; hold.hold(good, now: true); gap = good; try? await Task.sleep(for: .milliseconds(120)); guard m.steady, m.turn == mine, parting == nil else { q.pause(); return }
+        guard let good, let hold else { told = "didn't settle"; q.pause(); return }; hold.hold(good, now: true)
+        guard hold.holds > 0 else {   // macOS doesn't give out all twelve channels for every output. Then there is no stage and nothing to hold ours back with: Apple's sound stays, and another try comes later, when perhaps something else is connected
+            told = "only \(hold.channels) channels here"; fits = false; q.pause(); cut(); k.close(); track = nil; second = nil; self.hold = nil; of = nil; later = Date() + 30; return }
+        fits = true; gap = good; try? await Task.sleep(for: .milliseconds(120)); guard m.steady, m.turn == mine, parting == nil else { q.pause(); return }
         let f = m.fader; f.twin = q; fader = f; live = true; carries = Self.ours; told = carries ? "ours is heard" : "ours runs unheard"; await glide(carries ? 1 : 0, 0.35)
     }
     private func glide(_ x: Float, _ t: Double) async { guard let f = fader else { return }; let a = f.share, s = Date(); while true { let k = Float(min(1, -s.timeIntervalSinceNow / t)); f.share = a + (x - a) * k * k * (3 - 2 * k); if k >= 1 { return }; try? await Task.sleep(for: .milliseconds(8)); if fader !== f { return } } }

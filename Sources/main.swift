@@ -12,7 +12,7 @@ struct RootView: View {
             let h = g.size.height
             ZStack(alignment: .topLeading) {
             Canvas(b: browser, f: finder, show: player.show, d: .shared, player: player, playFile: pick, play: start, again: again, goOn: goOn).offset(y: player.onStage && !player.show.on ? -h : 0).allowsHitTesting(!player.show.opened).transaction(value: player.show.on) { $0.animation = nil }.zIndex(player.show.on ? 1 : 0)   // during the opening, the film waits behind the page
-            if player.visible { PlayerView(model: player) { player.leave() }.frame(width: g.size.width, height: h).offset(y: player.onStage ? 0 : h).transition(.identity).zIndex(0.5) }
+            if player.visible { PlayerView(model: player) { player.leave() }.frame(width: g.size.width, height: h).offset(y: player.onStage ? 0 : h + (player.front ? 0 : 200)).allowsHitTesting(player.front).transition(.identity).zIndex(0.5) }
             }
         }.ignoresSafeArea().clipShape(Rectangle().inset(by: -240)).frame(minWidth: 560, minHeight: 220).environment(\.colorScheme, .dark).modifier(Fresh())
     }
@@ -58,7 +58,7 @@ struct RootView: View {
         guard let e else { return player.onward.film(t, player) }; player.onward.follow(t, e, player, known: { [finder, browser] in browser.open == t ? finder.episodes : [] }, find: { [finder] n in await finder.closest(t.type, n.id, to: k) }) { [finder, browser] l, n in
             rescue(l, t, n); if browser.open == t { finder.guide.choose(n) }; Diary.shared.begin(t, n); follow(t, n, l.kin) }
     }
-    func pick(_ t: Title) { let p = NSOpenPanel(); p.message = "Choose an MKV file to play"; if p.runModal() == .OK, let u = p.url { finder.guide.say(nil); player.thing = finder.episode == nil ? "film" : "episode"; player.gaveUp = { [finder] why, _ in Task { @MainActor in try? await Task.sleep(for: .milliseconds(650)); finder.guide.say(("This file can't be played", why)) } }; let type = t.type, id = finder.episode?.id ?? t.id; player.library = { [finder] in await finder.subtitles(type, id) }; if browser.open != nil { Preview.shared.carry(); player.show.begin(player) } else { Preview.shared.hold() }; player.open(u.path, title: t.name); player.last = Last(url: u.path, name: t.name, thing: player.thing, type: type, id: id); Diary.shared.begin(t, finder.episode) } }
+    func pick(_ t: Title) { let p = NSOpenPanel(); p.message = "Choose a film to play"; if p.runModal() == .OK, let u = p.url { finder.guide.say(nil); player.thing = finder.episode == nil ? "film" : "episode"; player.gaveUp = { [finder] why, _ in Task { @MainActor in try? await Task.sleep(for: .milliseconds(650)); finder.guide.say(("This file can't be played", why)) } }; let type = t.type, id = finder.episode?.id ?? t.id; player.library = { [finder] in await finder.subtitles(type, id) }; if browser.open != nil { Preview.shared.carry(); player.show.begin(player) } else { Preview.shared.hold() }; player.open(u.path, title: t.name); player.last = Last(url: u.path, name: t.name, thing: player.thing, type: type, id: id); Diary.shared.begin(t, finder.episode) } }
 }
 
 /// Holds everything on screen. While the window changes shape, the page already has its final size and stays centred, so it is laid out once instead of at every step.
@@ -67,6 +67,18 @@ final class Stage: NSView {
     override func setFrameSize(_ n: NSSize) { super.setFrameSize(n); place() }
     private func place() { guard let host else { return }; let z = held ?? bounds.size, f = NSRect(x: ((bounds.width - z.width) / 2).rounded(), y: ((bounds.height - z.height) / 2).rounded(), width: z.width, height: z.height); if host.frame != f { host.frame = f } }
     override var isFlipped: Bool { true }
+    /// A film held over the window. Dropped, it plays.
+    var dropped: ((URL) -> Void)? { didSet { registerForDraggedTypes([.fileURL]) } }; private var landing: NSView?
+    override func draggingEntered(_ s: NSDraggingInfo) -> NSDragOperation {
+        let l = OwnFile.dragged(s); guard dropped != nil, OwnFile.may(l) else { return [] }; lift(true)
+        let v = NSHostingView(rootView: Landing(name: (l.first { OwnFile.is_($0) } ?? l[0]).lastPathComponent)); v.sizingOptions = []; v.frame = bounds; v.autoresizingMask = [.width, .height]; v.alphaValue = 0; addSubview(v); landing = v
+        NSAnimationContext.runAnimationGroup { $0.duration = 0.18; v.animator().alphaValue = 1 }; return .copy
+    }
+    override func draggingUpdated(_ s: NSDraggingInfo) -> NSDragOperation { landing == nil ? [] : .copy }
+    override func draggingExited(_ s: NSDraggingInfo?) { lift(false) }
+    override func draggingEnded(_ s: NSDraggingInfo) { lift(false) }
+    override func performDragOperation(_ s: NSDraggingInfo) -> Bool { let u = OwnFile.find(OwnFile.dragged(s)); lift(false); guard let u, let dropped else { return false }; DispatchQueue.main.async { dropped(u) }; return true }
+    private func lift(_ now: Bool) { guard let v = landing else { return }; landing = nil; if now { v.removeFromSuperview(); return }; NSAnimationContext.runAnimationGroup({ $0.duration = 0.2; v.animator().alphaValue = 0 }) { v.removeFromSuperview() } }
 }
 
 /// Moves the window's edges in step with the screen.
@@ -109,7 +121,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     let player = PlayerModel(), browser = Browser(), finder = Finder(); var window: NSWindow!; private weak var opening: Opening?; var tested: Opening?
     func applicationDidFinishLaunching(_ n: Notification) {
         _ = Lamp.shared   // gets the light ready in the background
+        Splice.prime()
         Vault.setup(); Day.shared.follow()
+        MainActor.assumeIsolated { let l = Later.shared; l.busy = { [player] in player.visible && !(player.ready && player.duration > 0 && player.stream == nil && player.last?.url?.hasPrefix("/") == true) }; l.away = { !NSApp.isActive }; l.nudge = { NSApp.requestUserAttention(.informationalRequest) }; l.told = { [finder] in DispatchQueue.main.async { finder.refresh() } }; l.start() }
         #if LIVE
         Live.start(browser)
         #endif
@@ -117,53 +131,71 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         window = (ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil ? TestWindow.self : NSWindow.self).init(contentRect: NSRect(x: 0, y: 0, width: 1280, height: 780), styleMask: [.titled, .closable, .miniaturizable, .resizable, .fullSizeContentView], backing: .buffered, defer: false)
         window.titlebarAppearsTransparent = true; window.titleVisibility = .hidden; window.isReleasedWhenClosed = false; window.backgroundColor = .black; window.title = "Velvet"; if ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil { window.title = "Test"; window.titleVisibility = .visible; NSApp.dockTile.badgeLabel = "Test" }   // so nobody takes a test window for the real app
         window.toolbar = NSToolbar(); window.toolbarStyle = .unified; window.titlebarSeparatorStyle = .none; window.delegate = self   // an empty toolbar centres the window buttons in the glass
-        let host = NSHostingView(rootView: RootView(player: player, browser: browser, finder: finder)); host.safeAreaRegions = []; host.sizingOptions = []; window.contentMinSize = NSSize(width: 900, height: 600); player.shape = { [weak self] z in self?.shape(z) }; player.home = { [browser] in browser.open != nil && browser.place != .settings }; stage.host = host; stage.addSubview(host); window.contentView = stage; window.center(); if ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil { window.orderBack(nil); for (n, o) in [(NSApplication.didBecomeActiveNotification, NSApp as Any), (NSWindow.didBecomeKeyNotification, window as Any), (NSWindow.didBecomeMainNotification, window as Any)] { NotificationCenter.default.post(name: n, object: o) } } else { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }   // tests stay behind everything
+        let host = NSHostingView(rootView: RootView(player: player, browser: browser, finder: finder)); host.safeAreaRegions = []; host.sizingOptions = []; window.contentMinSize = NSSize(width: 900, height: 600); player.shape = { [weak self] z in self?.shape(z) }; player.home = { [browser] in browser.open != nil && browser.place != .settings }; stage.host = host; stage.addSubview(host); stage.dropped = { [weak self] u in MainActor.assumeIsolated { self?.show(u) } }; window.contentView = stage; window.center(); if ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil { window.orderBack(nil); for (n, o) in [(NSApplication.didBecomeActiveNotification, NSApp as Any), (NSWindow.didBecomeKeyNotification, window as Any), (NSWindow.didBecomeMainNotification, window as Any)] { NotificationCenter.default.post(name: n, object: o) } } else { window.makeKeyAndOrderFront(nil); NSApp.activate(ignoringOtherApps: true) }   // tests stay behind everything
+        MainActor.assumeIsolated { Later.shared.open = { [weak self] j in guard let self else { return }; NSApp.activate(ignoringOtherApps: true); self.window.makeKeyAndOrderFront(nil); guard !self.player.front, self.browser.open?.id != j.title.id else { return }; self.finder.want = j.episode?.id; let wait = self.browser.open != nil; self.browser.turn(to: .history); Task { @MainActor in if wait { try? await Task.sleep(for: .milliseconds(420)) }; self.browser.call(j.title) } } }
         // Out of the icon into the films. Not on the way back into a film, and not for anybody who wants less motion
-        if !Motion.calm, ProcessInfo.processInfo.environment["TEST_PART"] == "opening" || ProcessInfo.processInfo.environment["SNAPSHOTS"] == nil && Last.saved == nil { let seen = UserDefaults.standard.bool(forKey: "opened"); if ProcessInfo.processInfo.environment["SNAPSHOTS"] == nil { UserDefaults.standard.set(true, forKey: "opened") }; open(full: ProcessInfo.processInfo.environment["TEST_HALF"].map { $0 == "full" } ?? !seen) }
+        if !Motion.calm, ProcessInfo.processInfo.environment["TEST_PART"] == "opening" || ProcessInfo.processInfo.environment["SNAPSHOTS"] == nil && Last.saved == nil && handed == nil { let seen = UserDefaults.standard.bool(forKey: "opened"); if ProcessInfo.processInfo.environment["SNAPSHOTS"] == nil { UserDefaults.standard.set(true, forKey: "opened") }; open(full: ProcessInfo.processInfo.environment["TEST_HALF"].map { $0 == "full" } ?? !seen) }
         NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [weak self] e in guard let self else { return e }; return MainActor.assumeIsolated { Hall.shared.swipe(e, self.browser) } ? nil : e }
         NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self, player, browser, finder] e in
             if let w = e.window, let own = self?.window, w !== own { return e }   // a question on top handles its own keys
-            if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "k", !player.visible { browser.toggleSearch(); return nil }
-            if !player.visible, !e.modifierFlags.contains(.command) {
+            if e.modifierFlags.contains(.command), e.charactersIgnoringModifiers == "k", !player.front { browser.toggleSearch(); return nil }
+            if !player.front, !e.modifierFlags.contains(.command) {
+                if MainActor.assumeIsolated({ Album.shared.key(e.keyCode) || Screening.shared.key(e.keyCode) }) { return nil }
+                if Ask.shared.open { switch e.keyCode { case 53: Ask.shared.shut(); case 125: Ask.shared.step(1); case 126: Ask.shared.step(-1); case 123, 124: withAnimation(Motion.small) { Ask.shared.load = e.keyCode == 124 }; case 36, 49, 76: Ask.shared.take(); default: return e }; return nil }
                 if e.keyCode == 53, finder.quality { finder.toggleQuality(false); return nil }
                 if finder.quality, e.keyCode == 123 || e.keyCode == 124 { finder.step(e.keyCode == 123 ? -1 : 1, 0); return nil }
                 if finder.quality, e.keyCode == 125 || e.keyCode == 126 { finder.step(0, e.keyCode == 125 ? 1 : -1); return nil }
                 if browser.place == .history, browser.open == nil, MainActor.assumeIsolated({ Past.hand.key(e) }) { return nil }
+                if browser.place == .ask, browser.open == nil, e.keyCode == 53, MainActor.assumeIsolated({ Usher.shared.busy }) { MainActor.assumeIsolated { Usher.shared.stop() }; return nil }
+                if browser.place == .ask, browser.open == nil, MainActor.assumeIsolated({ !Usher.shared.busy && Usher.shared.draft.isEmpty && Foyer.shared.key(e.keyCode) }) { return nil }
                 if browser.place != .home, browser.open == nil || browser.place == .settings { if e.keyCode == 53 { browser.back(); return nil }; return e }   // a page handles its own keys
                 if e.window?.firstResponder is NSTextView { if e.keyCode == 53, browser.searching { browser.back(); return nil }; return e }   // typing
                 if e.keyCode == 53, Preview.shared.wide { Preview.shared.watch(false); return nil }
                 if e.keyCode == 53, browser.open != nil || browser.searching { browser.back(); return nil }; if e.keyCode == 53, Perch.shared.up { Perch.shared.lower(); return nil }
-                if Preview.shared.wide { if [53, 36, 49].contains(e.keyCode) { Preview.shared.watch(false) }; return nil }
+                if Preview.shared.wide { MainActor.assumeIsolated { switch e.keyCode { case 49: Booth.shared.toggle(); case 123: Booth.shared.skip(-10); case 124: Booth.shared.skip(10); case 3: NSApp.keyWindow?.toggleFullScreen(nil); case 36, 125: Preview.shared.watch(false); default: break } }; return nil }
                 if browser.open != nil, [116, 121].contains(e.keyCode) || finder.guide.parts.count < 2 && [125, 126].contains(e.keyCode) { Ride.shared.step([121, 125].contains(e.keyCode) ? browser.room.height * 0.7 : -browser.room.height * 0.7); return nil }
                 if browser.open != nil { switch e.keyCode { case 36, 49: finder.go?(); return nil; case 123: finder.guide.step(-1); return nil; case 124: finder.guide.step(1); return nil; case 125: finder.guide.turn(to: finder.guide.at + 1); return nil; case 126: finder.guide.turn(to: finder.guide.at - 1); return nil; default: return e } }
                 guard !browser.searching else { return e }
                 switch e.keyCode { case 123: browser.move(-1, 0); case 124: browser.move(1, 0); case 125: browser.move(0, 1); case 126: browser.move(0, -1); case 36: browser.enter(); default: return e }
                 return nil }
-            guard player.visible, !e.modifierFlags.contains(.command) else { return e }; if MainActor.assumeIsolated({ player.onward.key(e) }) { return nil }
-            switch e.keyCode { case 49: player.toggle(); case 123: player.skip(-10); case 124: player.skip(10); case 3: NSApp.keyWindow?.toggleFullScreen(nil)
+            guard player.front, !e.modifierFlags.contains(.command) else { return e }; if MainActor.assumeIsolated({ player.onward.key(e) }) { return nil }
+            switch e.keyCode { case 49: player.toggle(); case 123: player.skip(-10); case 124: player.skip(10); case 3: NSApp.keyWindow?.toggleFullScreen(nil); case 35: MainActor.assumeIsolated { Inset.shared.begin(player) }
             case 53 where player.tray != .none: player.show(.none)
             case 53: if NSApp.keyWindow?.styleMask.contains(.fullScreen) == true { return e }; player.leave()
             default: return e }; return nil }
-        NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [player, browser, finder] e in MainActor.assumeIsolated { player.onward.scroll(e) || !player.visible && browser.place != .settings && (browser.open != nil ? !finder.quality && (Preview.shared.wide || Ride.shared.scroll(e) { finder.guide.scroll($0) }) : browser.scroll(e)) } ? nil : e }
+        NSEvent.addLocalMonitorForEvents(matching: .scrollWheel) { [player, browser, finder] e in MainActor.assumeIsolated { player.front && player.onward.scroll(e) || !player.front && browser.place != .settings && (browser.open != nil ? !finder.quality && Ride.shared.scroll(e) { finder.guide.scroll($0) } : browser.scroll(e)) } ? nil : e }
         #if TESTS
         if let dir = ProcessInfo.processInfo.environment["SNAPSHOTS"] { Task { @MainActor in await self.snapshots(dir) } }
         #endif
         MainActor.assumeIsolated { Awake.shared.mind(player) }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { Depth.shared.wake() }   // ready before the first jump
         // Back to the film that was playing when the app closed. If it doesn't start three times in a row, it is let go
-        if ProcessInfo.processInfo.environment["SNAPSHOTS"] == nil || Last.test != nil, var l = Last.saved { l.tries += 1; if l.tries > 3 { Last.forget() } else { l.save(); Task { @MainActor [player, finder] in try? await Task.sleep(for: .milliseconds(250)); guard !player.visible else { return }
+        up = true; if let u = handed { handed = nil; MainActor.assumeIsolated { show(u) } }
+        else if ProcessInfo.processInfo.environment["SNAPSHOTS"] == nil || Last.test != nil, var l = Last.saved { l.tries += 1; if l.tries > 3 { Last.forget() } else { l.save(); Task { @MainActor [player, finder] in try? await Task.sleep(for: .milliseconds(250)); guard !player.visible else { return }
             player.thing = l.thing; player.gaveUp = { _, _ in }; if let t = l.type, let id = l.id { player.library = { await finder.subtitles(t, id) } }
             if let h = l.hash { player.open(torrent: h, trackers: l.trackers, file: l.file, title: l.name, at: l.at) } else if let u = l.url { player.open(u, title: l.name, at: l.at) }; player.last = l
             if let v = Diary.shared.visits.first(where: { $0.last.key == l.key }), let root = (self.stage.host as? NSHostingView<RootView>)?.rootView { Diary.shared.begin(v.title, v.episode); root.follow(v.title, v.episode, l.kin) } } } }   // only now: opening a film clears what belonged to the one before
         let menu = NSMenu(), app = NSMenuItem(), sub = NSMenu(), edit = NSMenuItem(), es = NSMenu(title: "Edit")
         sub.addItem(withTitle: "Quit Velvet", action: #selector(NSApplication.terminate(_:)), keyEquivalent: "q"); app.submenu = sub
+        let file = NSMenuItem(), fs = NSMenu(title: "File"), choose = NSMenuItem(title: "Open…", action: #selector(choose(_:)), keyEquivalent: "o"); choose.target = self; fs.addItem(choose); file.submenu = fs
         es.addItem(withTitle: "Paste", action: #selector(NSText.paste(_:)), keyEquivalent: "v"); es.addItem(withTitle: "Select All", action: #selector(NSText.selectAll(_:)), keyEquivalent: "a"); edit.submenu = es
         // The same places as in the sidebar, with the shortcuts Mac apps use for them
         let set = NSMenuItem(title: "Settings…", action: #selector(settings), keyEquivalent: ","); sub.insertItem(set, at: 0); sub.insertItem(.separator(), at: 1)
         let view = NSMenuItem(), vs = NSMenu(title: "View"); strip.keyEquivalentModifierMask = [.control, .command]; vs.addItem(strip); vs.addItem(.separator())
-        vs.addItem(withTitle: "Home", action: #selector(toHome), keyEquivalent: "1"); vs.addItem(withTitle: "History", action: #selector(history), keyEquivalent: "y"); view.submenu = vs
+        vs.addItem(withTitle: "Home", action: #selector(toHome), keyEquivalent: "1"); vs.addItem(withTitle: "Ask Velvet", action: #selector(talk), keyEquivalent: "j"); vs.addItem(withTitle: "Library", action: #selector(library), keyEquivalent: "2"); vs.addItem(withTitle: "History", action: #selector(history), keyEquivalent: "y"); view.submenu = vs
         let again = NSMenuItem(title: "Play Opening", action: #selector(replay), keyEquivalent: ""); sub.insertItem(again, at: 1); for m in [set, again] + vs.items { m.target = self }
-        menu.items = [app, edit, view]; NSApp.mainMenu = menu
+        menu.items = [app, file, edit, view]; NSApp.mainMenu = menu
+    }
+    private var handed: URL?, up = false   // a film that opened the app itself
+    func application(_ a: NSApplication, open l: [URL]) { guard let u = OwnFile.find(l.filter(\.isFileURL)) else { return }; if up { MainActor.assumeIsolated { show(u) } } else { handed = u } }
+    /// Plays a file of your own, whatever is on. It belongs to no page, so if it can't be played, the player itself says why.
+    @MainActor func show(_ u: URL) {
+        opening?.end(); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); finder.toggleQuality(false); Preview.shared.hold()
+        let n = OwnFile.name(u); player.thing = "film"; player.gaveUp = nil; player.library = nil; player.open(u.path, title: n); player.last = Last(url: u.path, name: n, thing: "film")
+    }
+    @MainActor @objc private func choose(_ s: Any?) {
+        let p = NSOpenPanel(); p.message = "Choose a film to play"; p.canChooseDirectories = true
+        p.beginSheetModal(for: window) { [weak self] r in guard r == .OK, let u = p.url else { return }; MainActor.assumeIsolated { if let f = OwnFile.find([u]) { self?.show(f) } else { NSSound.beep() } } }
     }
     /// The films come to rest while the light parts in front of them.
     private func open(full: Bool) {
@@ -174,10 +206,12 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     @MainActor @objc private func replay() { open(full: true) }
     private let strip = NSMenuItem(title: "Hide Sidebar", action: #selector(toggleStrip), keyEquivalent: "s")
     @MainActor @objc private func toggleStrip() { browser.toggleStrip() }
+    @MainActor @objc private func talk() { browser.ask(about: browser.inside ? browser.open : nil) }
     @MainActor @objc private func settings() { browser.turn(to: .settings) }
+    @MainActor @objc private func library() { browser.turn(to: .library) }
     @MainActor @objc private func history() { browser.turn(to: .history) }
     @MainActor @objc private func toHome() { browser.home() }
-    func validateMenuItem(_ m: NSMenuItem) -> Bool { if m === strip { m.title = browser.inside ? browser.peek ? "Hide Sidebar" : "Show Sidebar" : browser.strip ? "Sidebar at the Top" : "Sidebar on the Left" }; return !player.visible }   // while a film plays, nothing moves behind it
+    func validateMenuItem(_ m: NSMenuItem) -> Bool { if m.action == #selector(choose(_:)) { return true }; if m === strip { m.title = browser.inside ? browser.peek ? "Hide Sidebar" : "Show Sidebar" : browser.strip ? "Sidebar at the Top" : "Sidebar on the Left" }; return !player.front }   // while a film plays, nothing moves behind it
     /// Development only: steps through the scenes, capturing this window at rest and in motion.
     static var watching: [AnyCancellable] = []
     static let quick = ProcessInfo.processInfo.environment["TEST_COUNT"] != nil

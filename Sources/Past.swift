@@ -116,7 +116,7 @@ struct Moments: View {
         return VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: gap) { ForEach(Array(n.films.enumerated()), id: \.element.id) { i, s in
                 Moment(s: s, on: i == at, wide: w[i], full: full, high: high)
-                    .contextMenu { Button(s.v.done ? "Play Again" : "Continue") { play(s) }; if !s.v.done { Button("Play from the Beginning") { again(s) } }; Button(s.v.title.type == "series" ? "Go to Show" : "Go to Film") { show(s.v.title) }; Divider(); Button("Remove from History") { remove(s) } }
+                    .contextMenu { Button(s.v.done ? "Play Again" : "Continue") { play(s) }; LaterMenu(v: s.v); if !s.v.done { Button("Play from the Beginning") { again(s) } }; Button(s.v.title.type == "series" ? "Go to Show" : "Go to Film") { show(s.v.title) }; Divider(); Button("Remove from History") { remove(s) } }
                     .accessibilityElement().accessibilityLabel("\(s.v.headline), \(s.v.small.isEmpty ? "" : s.v.small + ", ")\(s.v.done ? "watched" : "stopped at \(clock(s.v.at))")").accessibilityAddTraits(i == at ? [.isButton, .isSelected] : .isButton).accessibilityAction { i == at ? play(s) : take(s) }
             } }.frame(width: wide, alignment: .leading).contentShape(Rectangle())
                 .onContinuousHover { if case .active(let q) = $0, let s = place(q.x) { take(s) } }.onTapGesture { q in if let s = place(q.x) { s.id == now.id ? play(s) : take(s) } }
@@ -136,7 +136,7 @@ struct Moment: View {
             Color.black.opacity(on ? 0 : 0.28)
             LinearGradient(colors: [.clear, .black.opacity(0.7)], startPoint: .top, endPoint: .bottom).frame(height: 60).offset(y: on ? 0 : 60)
             ZStack(alignment: .leading) { Capsule().fill(.white.opacity(0.35)); Capsule().fill(.white).frame(width: max(4, (full - 28) * (s.v.done ? 1 : s.v.share))) }.frame(width: full - 28, height: 4).padding(.bottom, 14).offset(y: on ? 0 : 30)   // how far into the film that was
-        }.frame(width: max(1, wide), height: high).clipShape(RoundedRectangle(cornerRadius: min(14, max(4, wide * 0.24)), style: .continuous))
+        }.frame(width: max(1, wide), height: high).overlay(alignment: .topTrailing) { if on || wide > 60 { LaterSign(id: s.v.last.key, visit: s.v).shadow(color: .black.opacity(0.6), radius: 4).padding(11) } }.clipShape(RoundedRectangle(cornerRadius: min(14, max(4, wide * 0.24)), style: .continuous))
             .task(id: Diary.scene(s.v)) { await box.load(Diary.scene(s.v)); if box.image == nil { await art.load(s.v.title.background, 560, clear: false) } }
     }
 }

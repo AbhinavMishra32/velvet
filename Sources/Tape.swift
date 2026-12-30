@@ -2,7 +2,7 @@ import AVFoundation
 
 /// Takes the sound out of the film's own pieces, also while they are still arriving. macOS decodes it, nothing is written anywhere.
 final class Ear {
-    private var last = -1.0, id: UInt32 = 0, scale = 0.0, usual: UInt32 = 0, usualSize: UInt32 = 0; private let input: AVAudioFormat, made: AVAudioFormat, machine: AVAudioConverter; static let six = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, interleaved: false, channelLayout: AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_MPEG_5_1_A)!), out = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
+    private var last = -1.0, id: UInt32 = 0, scale = 0.0, usual: UInt32 = 0, usualSize: UInt32 = 0; private let input: AVAudioFormat, made: AVAudioFormat, machine: AVAudioConverter?; static let six = AVAudioFormat(commonFormat: .pcmFormatFloat32, sampleRate: 48000, interleaved: false, channelLayout: AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_MPEG_5_1_A)!), out = AVAudioFormat(standardFormatWithSampleRate: 48000, channels: 2)!
     private struct Box { let kind: String, all, body: Range<Int> }
     private static func u32(_ d: UnsafeRawBufferPointer, _ i: Int) -> UInt32 { i >= 0 && i + 4 <= d.count ? UInt32(d[i]) << 24 | UInt32(d[i + 1]) << 16 | UInt32(d[i + 2]) << 8 | UInt32(d[i + 3]) : 0 }
     private static func boxes(_ d: UnsafeRawBufferPointer, _ r: Range<Int>) -> [Box] {
@@ -10,7 +10,15 @@ final class Ear {
         while o + 8 <= r.upperBound { let z = Int(u32(d, o)); guard z >= 8, o + z <= r.upperBound else { break }; l.append(Box(kind: String(decoding: [d[o + 4], d[o + 5], d[o + 6], d[o + 7]], as: UTF8.self), all: o..<(o + z), body: (o + 8)..<(o + z))); o += z }
         return l
     }
+    /// Sound that is decoded already, as a disc's is: the moment of its first frame, and six channels.
+    static func plain(_ at: Int, _ x: [Float]) -> Data { withUnsafeBytes(of: Int64(at)) { Data($0) } + x.withUnsafeBytes { Data($0) } }
+    private func plain(_ d: Data, _ a: Double, _ b: Double) -> (Double, AVAudioPCMBuffer)? {
+        guard d.count > 8 else { return nil }; return d.withUnsafeBytes { r in let at = Int(r.loadUnaligned(as: Int64.self)), n = (r.count - 8) / 24, from = max(0, Int(a * 48000) - at), to = min(n, Int(b * 48000) - at)
+            guard to > from, let p = AVAudioPCMBuffer(pcmFormat: Self.six, frameCapacity: AVAudioFrameCount(to - from)) else { return nil }; p.frameLength = AVAudioFrameCount(to - from)
+            for c in 0..<6 { let o = p.floatChannelData![c]; for i in from..<to { o[i - from] = r.loadUnaligned(fromByteOffset: 8 + (i * 6 + c) * 4, as: Float.self) } }; return (Double(at + from) / 48000, p) } }
+    /// An empty head: the sound comes decoded.
     init?(_ head: Data) {
+        if head.isEmpty { input = Self.six; made = Self.six; machine = nil; return }
         var found: (UInt32, Double, CMAudioFormatDescription)?, durations: [UInt32: (UInt32, UInt32)] = [:]
         head.withUnsafeBytes { d in
             guard let moov = Self.boxes(d, 0..<d.count).first(where: { $0.kind == "moov" }) else { return }
@@ -29,6 +37,7 @@ final class Ear {
     }
     /// Sound between two moments, from whole fragments. Returns the moment it begins at.
     func hear(_ data: Data, from a: Double, to b: Double) -> (Double, AVAudioPCMBuffer)? {
+        guard let machine else { return plain(data, a, b) }
         var packets: [(Int, Int)] = [], first: Double?, step: UInt32 = 0
         return data.withUnsafeBytes { d -> (Double, AVAudioPCMBuffer)? in
             for m in Self.boxes(d, 0..<d.count) where m.kind == "moof" { for t in Self.boxes(d, m.body) where t.kind == "traf" {
@@ -119,7 +128,7 @@ final class Tape {
     /// The old scene. `began` is called once the tape has taken over from the film's own sound.
     func leave(_ e: Engine, at now: Double, _ film: @escaping () -> Double, _ began: @escaping () -> Void) {
         warm(); if lock.withLock({ decks.contains { !$0.rising && !$0.over && $0.freed < 0 } }) { return began() }   // it still plays the scene last seen, and simply goes on
-        let from = Date(), k = Deck(false, lock, film); e.sound(from: max(0, now - Self.lead), to: now + 2.2, wait: false) { [self] d in q.async { guard k.began < 0, let ear = Ear(e.head) else { return }; self.lend(k); defer { k.voice = nil }
+        let from = Date(), k = Deck(false, lock, film); e.sound(from: max(0, now - Self.lead), to: now + 2.2, wait: false) { [self] d in q.async { guard k.began < 0, let ear = Ear(e.ears) else { return }; self.lend(k); defer { k.voice = nil }
             let parts = d.compactMap { ear.hear($0, from: now - Self.lead, to: now + 2.2) }.flatMap { p in Self.slices(p.1).map { (p.0, $0) } }   // it begins with the first bit and works out the rest while that plays, so a busy Mac doesn't hold it up
             defer { if Self.told, k.began < 0 { print(String(format: "tape: old scene not taken over: %d pieces of film, %d of sound, %.2f s ahead, from %.2f, film at %.2f", d.count, parts.count, k.reserve(film()), k.start, film())) } }
             for (i, p) in parts.enumerated() { k.add(p.0, p.1); guard k.began < 0 else { continue }; let here = k.reserve(film()), late = -from.timeIntervalSinceNow
@@ -131,11 +140,11 @@ final class Tape {
     }
     /// The new scene. Its sound is collected as it arrives, and waits for the picture.
     func arrive(_ e: Engine, at t: Double, _ film: @escaping () -> Double) -> Deck {
-        warm(); let k = Deck(true, lock, film); var ear: Ear?; e.sound(from: t, to: t + 3, wait: true) { [self] d in q.async { if ear == nil { ear = Ear(e.head); self.lend(k) }; for x in d { if let (s, b) = ear?.hear(x, from: t - Self.lead, to: t + 3) { k.add(s, b) } } } }; return k
+        warm(); let k = Deck(true, lock, film); var ear: Ear?; e.sound(from: t, to: t + 3, wait: true) { [self] d in q.async { if ear == nil { ear = Ear(e.ears); self.lend(k) }; for x in d { if let (s, b) = ear?.hear(x, from: t - Self.lead, to: t + 3) { k.add(s, b) } } } }; return k
     }
     /// A few seconds left or right: the film's own sound out of memory, just as it is, from this moment until macOS plays it itself.
     func carry(_ e: Engine, at t: Double, _ film: @escaping () -> Double) -> Deck {
-        warm(); let k = Deck(true, lock, film), j = Date(); k.plain = true; e.sound(from: t, to: t + 2.6, wait: false) { [self] d in q.async { guard !k.over, let ear = Ear(e.head) else { return }
+        warm(); let k = Deck(true, lock, film), j = Date(); k.plain = true; e.sound(from: t, to: t + 2.6, wait: false) { [self] d in q.async { guard !k.over, let ear = Ear(e.ears) else { return }
             for x in d { guard let (s, b) = ear.hear(x, from: t - 0.1, to: t + 2.6) else { continue }; for (i, p) in Self.slices(b).enumerated() { k.add(i == 0 ? s : 0, p); guard k.began < 0, k.reserve(film() + self.latency) > 0.1, self.engine != nil, !self.lock.withLock({ k.over }) else { continue }
                 let now = CACurrentMediaTime(); self.lock.withLock { for o in self.decks where o.freed < 0 { o.freed = now; o.fade = 0.04 }; self.decks.append(k); k.began = now + 0.002 }; if Self.told { print(String(format: "tape: carries on after %.0f ms", -j.timeIntervalSinceNow * 1000)) } } } } }; return k
     }

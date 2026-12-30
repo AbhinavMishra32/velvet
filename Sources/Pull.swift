@@ -8,8 +8,8 @@ import AVFoundation
     @Published private(set) var id: String?       // the film whose picture stands behind the lens
     @Published private(set) var light = true      // whether the light at the trailer's foot belongs to what is there now
     private let metal = CAMetalLayer(), lamp = Lamp(like: .shared); private var link: CADisplayLink?, seats = NSPointerArray.weakObjects()
-    private var from: Vista?, to: Vista?, feeds: [Preview.Feed?] = [nil, nil], taken = [-1, -1], shown = [false, false], film = [false, false], cutting = false, old: (CGRect, Float)?
-    private var ring = Coil(), goal = Coil(), fall: Float?, lead: Float = 0, come: Float = 0, haste: Float = 1, held = false, returning = false, born = Date(), at = Date(), cost: [Double] = [], flying = 0   // flying: pictures the graphics chip still works on
+    private var from: Vista?, to: Vista?, feeds: [Preview.Feed?] = [nil, nil], taken = [-1, -1], shown = [false, false], film = [false, false], old: (CGRect, Float)?
+    private var ring = Coil(), goal = Coil(), hand = Coil(), fall: Float?, lead: Float = 0, come: Float = 0, haste: Float = 1, held = false, returning = false, born = Date(), at = Date(), cost: [Double] = [], flying = 0   // flying: pictures the graphics chip still works on
     var on: Bool { id != nil }; var landed: Bool { come >= 1 }; private var heavy: Bool { ring.x > 0.72 }
     private override init() { super.init(); metal.device = lamp.device; metal.pixelFormat = .rgba16Float; metal.colorspace = Lamp.space; metal.isOpaque = false; metal.framebufferOnly = true; metal.maximumDrawableCount = 3; metal.actions = ["bounds": NSNull(), "position": NSNull(), "hidden": NSNull(), "contents": NSNull(), "contentsScale": NSNull()] }
 
@@ -23,7 +23,7 @@ import AVFoundation
     /// The picture starts to leave focus. `held`: it comes to rest on what is nearest, or on a face, and waits there for the next one to load.
     func lean(_ id: String, _ v: Vista, _ live: Preview.Feed?, film f: Bool, held h: Bool, haste q: Float) -> Bool {
         if on { return !returning }; guard let s = seat(id) else { live?.stop(); return false }
-        from = v; to = nil; feeds = [live, nil]; taken = [-1, -1]; shown = [false, false]; film = [f, f]; old = nil; ring = Coil(); goal = Coil(); fall = nil; lead = 0; come = 0; haste = q; held = h; returning = false; born = Date(); at = born; light = f; self.id = id
+        from = v; to = nil; feeds = [live, nil]; taken = [-1, -1]; shown = [false, false]; film = [f, f]; old = nil; ring = Coil(); goal = Coil(); hand = Coil(); fall = nil; lead = 0; come = 0; haste = q; held = h; returning = false; born = Date(); at = born; light = f; self.id = id
         link = s.displayLink(target: self, selector: #selector(tick)); link?.add(to: .main, forMode: .common); return true
     }
     /// Lets go, and answers once everything is so soft that the picture can change
@@ -39,10 +39,11 @@ import AVFoundation
     private static let told = ProcessInfo.processInfo.environment["TEST_LAMP"] != nil
 
     private func step(_ dt: Float) {
+        hand.ease(held ? 0 : 1, 0.8, dt)   // the depth only moves once the change itself has begun. A picture that waits stands still
         let stop = from?.scale?.face.map { Sky.ring(min(0.965, max(0.5, $0 + 0.02))) } ?? Sky.rest
         if !returning { if to != nil, heavy || come > 0 { if come == 0 { Self.tell("new one shows") }; come = min(1, come + dt / 0.5); returning = come > 0.5 } } else if to != nil { come = min(1, come + dt / 0.5) }
         if returning { let f = fall ?? goal.x, q = min(1, max(0, (f - 0.40) / 0.35)); fall = max(0, f - dt * (1.7 * q + (1 - q) * 1.6 * max(0.12, f))); goal.ease(fall!, 0.22, dt); ring.ease(goal.x, 0.45, dt) }   // it lands on its mark
-        else if held { lead = min(stop, lead + dt * 0.40); let t = Float(-born.timeIntervalSinceNow); goal.ease(lead < stop ? lead : stop + 0.010 * sin(1.1 * t), 0.22, dt); ring.ease(goal.x, 0.42, dt) }
+        else if held { lead = min(stop, lead + dt * 0.40); goal.ease(lead, 0.22, dt); ring.ease(goal.x, 0.42, dt) }
         else { goal.ease(1, 0.55, dt); ring.ease(goal.x, 0.75, dt) }
     }
     @objc private func tick() {
@@ -50,12 +51,12 @@ import AVFoundation
         if returning, ring.x < 0.003, to == nil || come >= 1 { return end() }
         CATransaction.begin(); CATransaction.setDisableActions(true); if metal.superlayer !== s.layer { s.layer?.addSublayer(metal) }; metal.frame = s.bounds; let k = min(s.window?.backingScaleFactor ?? 2, CGFloat(Lamp.wide) / s.bounds.width), z = CGSize(width: max(1, s.bounds.width * k), height: max(1, s.bounds.height * k)); metal.contentsScale = k; if metal.drawableSize != z { metal.drawableSize = z }; CATransaction.commit()
         guard flying < 2, let d = metal.nextDrawable(), let c = lamp.queue.makeCommandBuffer() else { return }   // with two on their way, asking for a third would hold up the whole window
-        for i in 0..<2 { guard let n = feeds[i]?.now, n.1 != taken[i], i == 1 || to == nil else { continue }; taken[i] = n.1; shown[i] = lamp.film(n.0, i, in: c) != nil
-            if !cutting, let v = i == 0 ? from : to { cutting = true; var q = v.scale; let l = lamp; DispatchQueue.global(qos: .userInteractive).async { [weak self] in let d = l.depth(n.0, &q); DispatchQueue.main.async { self?.cutting = false; if let d { v.depth = d; v.scale = q } } } } }
+        for i in 0..<2 { guard let n = feeds[i]?.now, n.1 != taken[i], i == 1 || to == nil else { continue }; taken[i] = n.1; shown[i] = lamp.film(n.0, i, in: c) != nil }
+        for (f, v) in zip(feeds, [from, to]) { if let v, let d = f?.depth { v.depth = d.0; v.scale = d.1 ?? v.scale } }
         func place(_ x: (CGRect, Float)) -> (SIMD4<Float>, Float) { (SIMD4(Float(x.0.minX * k), Float(x.0.minY * k), Float(x.0.width * k), Float(x.0.height * k)), x.1) }
         let A = place(film[0] ? old ?? (s.film, s.bars) : (s.fill, 0)), B = place(film[1] ? (s.film, s.bars) : (s.fill, 0)); var b = Beam()
         b.size = SIMD2(Float(z.width), Float(z.height)); (b.frame, b.crop) = A; (b.frameB, b.cropB) = B; b.aspect = b.frame.z / max(1, b.frame.w); b.time = Float(now.timeIntervalSince(born)); b.had = 1; b.here = to == nil ? 0 : come * come * (3 - 2 * come); b.focus = Sky.at(max(0, ring.x)); b.whole = b.here >= 1 ? 2 : 1
-        let t = b.time; b.slideA = 0.6 * sin(0.83 * t + 0.4) + 0.3 * sin(1.9 * t + 1.3) + 0.1 * sin(4.1 * t); b.slideB = 0.6 * sin(0.71 * t + 2) + 0.3 * sin(2.3 * t) + 0.1 * sin(3.7 * t + 1)
+        let t = b.time; b.slideA = 0.6 * sin(0.83 * t + 0.4) + 0.3 * sin(1.9 * t + 1.3) + 0.1 * sin(4.1 * t); b.slideB = 0.6 * sin(0.71 * t + 2) + 0.3 * sin(2.3 * t) + 0.1 * sin(3.7 * t + 1); b.slideA *= hand.x; b.slideB *= hand.x
         lamp.draw(d.texture, b, from: a, to: to, live: [0, 1].map { shown[$0] ? lamp.last($0) : nil }, in: c); c.present(d); flying += 1; c.addCompletedHandler { [weak self] _ in DispatchQueue.main.async { self?.flying -= 1 } }; if Self.told { c.addCompletedHandler { b in let t = (b.gpuEndTime - b.gpuStartTime) * 1000; DispatchQueue.main.async { [weak self] in self?.cost.append(t) } } }; c.commit(); if metal.isHidden { metal.isHidden = false }
     }
 

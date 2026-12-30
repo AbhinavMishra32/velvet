@@ -6,7 +6,7 @@ import CoreImage.CIFilterBuiltins
 
 struct Title: Codable, Identifiable, Hashable {
     let id: String, type: String, name: String
-    var poster: String?, background: String?, logo: String?, description: String?, releaseInfo: String?, imdbRating: String?, runtime: String?, genres: [String]?, released: String?, director: Loose?, story: String?   // the story as the lists have it, kept so that films can be compared
+    var poster: String?, background: String?, logo: String?, description: String?, releaseInfo: String?, imdbRating: String?, runtime: String?, genres: [String]?, released: String?, director: Loose?, story: String?, tmdb: Double?   // the story as the lists have it, kept so that films can be compared; and what TMDB gives a film IMDb has no number for
     var facts: String { [releaseInfo, runtime, genres?.prefix(2).joined(separator: ", "), (imdbRating ?? "").isEmpty ? nil : "IMDb \(imdbRating!)"].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "   ") }
 }
 extension Title {
@@ -14,7 +14,7 @@ extension Title {
     var kind: String { ([type == "series" ? "TV Show" : "Film"] + (genres ?? []).prefix(2)).joined(separator: " · ") }
     /// When it is from and how long it takes, and what IMDb gives it as long as nobody better has spoken.
     var bare: String { [releaseInfo.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "–-")) }, runtime.map(Page.long)].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
-    var when: String { [releaseInfo.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "–-")) }, runtime.map(Page.long), (imdbRating ?? "").isEmpty ? nil : "IMDb \(imdbRating!)"].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
+    var when: String { [releaseInfo.map { $0.trimmingCharacters(in: CharacterSet(charactersIn: "–-")) }, runtime.map(Page.long), (imdbRating ?? "").isEmpty ? tmdb.map { "TMDB \(String(format: "%.1f", $0))" } : "IMDb \(imdbRating!)"].compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: " · ") }
 }
 /// Names as the catalogue gives them: a list, one name, or nothing.
 struct Loose: Codable, Hashable { let list: [String]; init(from d: Decoder) throws { let c = try d.singleValueContainer(); list = (try? c.decode([String].self)) ?? (try? c.decode(String.self)).map { [$0] } ?? [] }; func encode(to e: Encoder) throws { var c = e.singleValueContainer(); try c.encode(list) } }
@@ -26,11 +26,20 @@ enum Catalog {
         let (d, _) = try await URLSession.shared.data(from: URL(string: path.hasPrefix("http") ? path : "https://v3-cinemeta.strem.io/catalog/\(path).json")!)
         var seen = Set<String>(); return (try JSONDecoder().decode(Page.self, from: d).metas ?? []).filter { seen.insert($0.id).inserted }
     }
+    /// What is known about a film hardly changes: the answer kept from last time is there at once, and one older than three hours is asked for again quietly, for the next time.
+    static func quick(_ u: URL) async -> Data? {
+        let r = URLRequest(url: u, timeoutInterval: 12), c = URLCache.shared
+        if let k = c.cachedResponse(for: r), let h = k.response as? HTTPURLResponse, h.statusCode == 200, !k.data.isEmpty { let f = DateFormatter(); f.locale = Locale(identifier: "en_US_POSIX"); f.timeZone = TimeZone(identifier: "GMT"); f.dateFormat = "EEE, dd MMM yyyy HH:mm:ss zzz"
+            if (h.value(forHTTPHeaderField: "Date").flatMap(f.date(from:)) ?? .distantPast).timeIntervalSinceNow < -10800 { Task.detached(priority: .background) { _ = await fresh(r) } }; return k.data }
+        return await fresh(r)
+    }
+    private static func fresh(_ r: URLRequest) async -> Data? { var n = r; n.cachePolicy = .reloadIgnoringLocalCacheData; guard let (d, a) = try? await URLSession.shared.data(for: n), (a as? HTTPURLResponse)?.statusCode == 200 else { return nil }; URLCache.shared.storeCachedResponse(CachedURLResponse(response: a, data: d), for: r); return d }
     private struct One: Decodable { let meta: Title? }
     /// The older half of the catalogue knows more, but the newest films only the newer one.
-    static func details(_ t: Title) async -> Title {
+    static func details(_ t: Title) async -> Title { var x = await told(t); if (x.imdbRating ?? "").isEmpty, x.tmdb == nil, let s = await Tmdb.score(x.id) { x.tmdb = s }; return x }
+    private static func told(_ t: Title) async -> Title {
         guard (t.description ?? "").isEmpty else { return t }
-        func ask(_ h: String) async -> Title? { guard let u = URL(string: "https://\(h).strem.io/meta/\(t.type)/\(t.id).json"), let (d, _) = try? await URLSession.shared.data(from: u) else { return nil }; return (try? JSONDecoder().decode(One.self, from: d))?.meta }
+        func ask(_ h: String) async -> Title? { guard let u = URL(string: "https://\(h).strem.io/meta/\(t.type)/\(t.id).json"), let d = await quick(u) else { return nil }; return (try? JSONDecoder().decode(One.self, from: d))?.meta }
         var x = await ask("v3-cinemeta") ?? t; guard (x.description ?? "").isEmpty || (x.imdbRating ?? "").isEmpty, let n = await ask("cinemeta-live") else { return x }
         if (x.description ?? "").isEmpty { x.description = n.description }; if (x.imdbRating ?? "").isEmpty { x.imdbRating = n.imdbRating }; if (x.runtime ?? "").isEmpty { x.runtime = n.runtime }; if (x.genres ?? []).isEmpty { x.genres = n.genres }; return x
     }
@@ -61,7 +70,7 @@ final class Images {
     private func fetch(_ u: URL, _ now: Bool) async -> Data? {
         if u.isFileURL { return try? Data(contentsOf: u) }
         for rest in [0, 700, 2500] { if rest > 0 { try? await Task.sleep(for: .milliseconds(rest)) }; guard !Task.isCancelled else { return nil }
-            if let (d, r) = try? await line.data(from: u, delegate: now ? First() : nil), let s = (r as? HTTPURLResponse)?.statusCode { if s == 200 { return d }; if s < 500, s != 429 { return nil } } }   // one that isn't there is not asked for again
+            if let (d, r) = try? await line.data(from: u, delegate: now ? First() : nil), let s = (r as? HTTPURLResponse)?.statusCode { if s == 200 { return d }; if s < 500, s != 429 { guard let v = await Tmdb.instead(of: u), let (d, r) = try? await line.data(from: v), (r as? HTTPURLResponse)?.statusCode == 200 else { return nil }; return d } } }   // one that isn't there is not asked for again, but TMDB may have one
         return nil
     }
     func forget(_ urls: [String?], _ px: Int) { for u in urls { if let u { cache.removeObject(forKey: "\(px)|\(u)" as NSString) } } }
@@ -201,7 +210,7 @@ final class Browser: ObservableObject {
     @Published var problem: String?
     @Published var full = false               // full screen has no window buttons
     // MARK: places. Home, the history and the settings lie on top of one another; the sidebar says where you are.
-    enum Place { case home, history, settings }
+    enum Place { case home, ask, library, history, settings; var over: Bool { self == .ask || self == .library || self == .history } }   // over: a page that lies over Home and has films of its own
     @Published var place = Place.home { didSet { if place != oldValue { peek = false } } }
     @Published var strip = UserDefaults.standard.object(forKey: "strip") as? Bool ?? true { didSet { if ProcessInfo.processInfo.environment["SNAPSHOTS"] == nil { UserDefaults.standard.set(strip, forKey: "strip") } } }
     @Published var peek = false               // the sidebar lies over the page for a moment
@@ -235,8 +244,8 @@ final class Browser: ObservableObject {
     /// Settings come up over whatever is there, even a film, and go back down to it. The history closes the film first.
     @MainActor func turn(to p: Place) {
         if p == .settings { Prefs.shared.go() }   // Settings again leads to the top of the page
-        guard p != place || p == .history && open != nil else { return }; let film = open != nil && p == .settings, from = place
-        if !film { if searching { home() } }; under = p == .settings && from == .history ? .history : .home; if !film { Perch.shared.home(self) }; withAnimation(Motion.travel) { if !film { open = nil }; place = p }
+        guard p != place || p.over && open != nil else { return }; let film = open != nil && p == .settings, from = place
+        if !film { if searching { home() } }; under = p == .settings && from.over ? from : .home; if !film { Perch.shared.home(self) }; withAnimation(Motion.travel) { if !film { open = nil }; place = p }
     }
     /// Opens a film over the history. Back leads to the history again.
     @MainActor func call(_ t: Title) { called = t; Task { @MainActor in async let s: Void = load(t, sharp: true); try? await Task.sleep(for: .milliseconds(20)); withAnimation(Motion.travel) { open = t }; await s } }
@@ -310,7 +319,7 @@ final class Browser: ObservableObject {
         if place == .home, let t = open { all.removeAll { $0.title.id == t.id }; if !all.isEmpty { all.removeLast() }; all.insert(Drift(id: "h/" + t.id, title: t, start: CGRect(x: -side, y: 0, width: room.width, height: room.height)), at: 0); for k in all.indices { all[k].seat = k }; launching = true; Perch.shared.clear() } else { Perch.shared.lower() }
         flow = all; for p in all where tiles[p.title.id] == nil { let t = p.title; Task { @MainActor in await load(t, little: true) } }
     }
-    @MainActor func back() { if place == .settings { withAnimation(Motion.travel) { place = under } } else if place == .history, open == nil { withAnimation(Motion.travel) { place = .home } } else if open != nil { if !trail.isEmpty { return goBack() }; if !searching { Perch.shared.home(self) }; withAnimation(Motion.travel) { open = nil } } else if searching { home() } }
+    @MainActor func back() { if place == .settings { withAnimation(Motion.travel) { place = under } } else if place.over, open == nil { withAnimation(Motion.travel) { place = .home } } else if open != nil { if !trail.isEmpty { return goBack() }; if !searching { Perch.shared.home(self) }; withAnimation(Motion.travel) { open = nil } } else if searching { home() } }
     @MainActor func toggleSearch() {
         if place != .home { under = .home; withAnimation(Motion.travel) { place = .home; if called == base { open = nil } }; if searching { return } }
         if searching { return open == nil ? home() : withAnimation(Motion.travel) { open = nil } }; settle?.cancel(); results = []; found = false; nothing = ""; sink = flow.isEmpty ? 0 : sink; if flow.isEmpty { gather() }
@@ -318,10 +327,18 @@ final class Browser: ObservableObject {
         Task { @MainActor in try? await Task.sleep(for: .milliseconds(20)); guard searching else { return }; withAnimation(Motion.travel) { spread = true; launching = false } }   // first they stand exactly where they were, then they move
     }
     @MainActor func queryChanged() {
-        find?.cancel(); let q = query.trimmingCharacters(in: .whitespaces); guard searching else { return }
-        guard q.count > 1 else { nothing = ""; guard found else { return }; withAnimation(Motion.travel) { found = false }; return clean() }
+        let q = query.trimmingCharacters(in: .whitespaces); guard searching else { return }
+        find?.cancel(); guard q.count > 1 else { nothing = ""; guard found else { return }; withAnimation(Motion.travel) { found = false }; return clean() }
         find = Task { @MainActor in try? await Task.sleep(for: .milliseconds(180)); guard !Task.isCancelled, let r = try? await Shelves.search(q), !Task.isCancelled else { return }; var seen = Set<String>(); let new = Array(r.filter { seen.insert($0.id).inserted }.prefix(60))
-            guard !new.isEmpty else { withAnimation(Motion.travel) { nothing = q }; return }
+            guard !new.isEmpty else { withAnimation(Motion.travel) { nothing = q }; return }; await bring(new)
+            let made = await Tmdb.person(q, Shelves.pool); guard made.count > 2, !Task.isCancelled, searching else { return }; let have = Set(made.map(\.id)), all = Array((made + new.filter { !have.contains($0.id) }).prefix(60)); if all.map(\.id) != new.map(\.id) { await bring(all) } }   // a person: everything they made, the best known first
+    }
+    /// Return on more than a name: Velvet is asked.
+    @MainActor func consult() { let q = query.trimmingCharacters(in: .whitespaces); guard searching, open == nil, q.count > 1, Usher.wish(q) || !nothing.isEmpty else { return }; find?.cancel(); Usher.shared.fresh(); ask(about: nil, q) }
+    /// Talks with Velvet: about a film, or with something that is already said.
+    @MainActor func ask(about t: Title? = nil, _ q: String = "") { let u = Usher.shared; u.open = { [weak self] t in guard let self, self.place == .ask, self.open == nil else { return }; self.call(t) }; turn(to: .ask); u.call(about: t, q) }
+    /// Films take their places in the grid, and those that were there move on.
+    @MainActor private func bring(_ new: [Title]) async {
             for t in new.prefix(16) { Task { @MainActor in await load(t, little: true) } }
             let began = Date(); while -began.timeIntervalSinceNow < 0.45, !new.prefix(12).allSatisfy({ tiles[$0.id]?.art != nil }) { try? await Task.sleep(for: .milliseconds(15)) }   // they come with their pictures
             guard !Task.isCancelled, searching else { return }; var to: [String: Int] = [:]
@@ -329,7 +346,7 @@ final class Browser: ObservableObject {
             try? await Task.sleep(for: .milliseconds(20)); guard !Task.isCancelled, searching else { return }; var f = flow
             for k in f.indices { let i = to[f[k].id]; if i == nil, f[k].seat == nil { f[k].park = f[k].place ?? f[k].park; f[k].gone = true } else { f[k].gone = false }; f[k].place = i }
             turn += 1; withAnimation(Motion.travel) { results = new; found = true; nothing = ""; flow = f }; clean()
-            try? await Task.sleep(for: .milliseconds(1000)); for t in new.dropFirst(16) { guard !Task.isCancelled, searching else { return }; await load(t, little: true) } }
+            try? await Task.sleep(for: .milliseconds(1000)); for t in new.dropFirst(16) { guard !Task.isCancelled, searching else { return }; await load(t, little: true) }
     }
     /// Films that have left the picture are let go.
     @MainActor private func clean() { tidy?.cancel(); tidy = Task { @MainActor in try? await Task.sleep(for: .milliseconds(1000)); guard !Task.isCancelled, spread else { return }; let out = flow.filter { $0.gone || !found && $0.seat == nil && $0.id != flying }; guard !out.isEmpty else { return }; flow.removeAll { p in out.contains { $0.id == p.id } }; if !found { results = [] }; out.map(\.title).forEach(drop) } }

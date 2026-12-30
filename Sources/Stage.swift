@@ -125,7 +125,7 @@ final class Track12: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendabl
     private static func boxes(_ d: UnsafeRawBufferPointer, _ r: Range<Int>) -> [Box] { var o = r.lowerBound, l: [Box] = []; while o + 8 <= r.upperBound { let z = u32(d, o); guard z >= 8 else { break }; l.append(Box(kind: String(decoding: [d[o + 4], d[o + 5], d[o + 6], d[o + 7]], as: UTF8.self), all: o..<(o + z), body: (o + 8)..<min(r.upperBound, o + z))); o += z }; return l }
     private var id = 0, scale = 0.0, usual = (0, 0), entry = Data(), head = Data(), size = 0, frames = 0; private(set) var phase = 0.0
     private let q = DispatchQueue(label: "track12", qos: .userInitiated), piece: (Double) -> Data?, long: Double; private var kept: [Int: Data] = [:], order: [Int] = [], asks: [AVAssetResourceLoadingRequest] = [], soon = false, over = false, seen: [Int: Int] = [:]
-    let asset: AVURLAsset
+    let asset: AVURLAsset; private var pure: ((Int) -> Data?)?   // a disc's sound, decoded already: every frame as it is
     /// `first`: a piece of the film with its beginning. `piece`: what is here of the film around a moment.
     nonisolated(unsafe) static var early = false   // the last one failed only because too little had arrived
     init?(_ first: Data, head h: Data, long l: Double, piece p: @escaping (Double) -> Data?) {
@@ -139,6 +139,14 @@ final class Track12: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendabl
         guard ok else { return nil }; let f = cut(first); whole = f.count > 8; guard whole, let a = f.first, f.dropLast().allSatisfy({ $0.1.count == a.1.count }), abs((f[8].0 - a.0) / 8 - Self.step) < 0.0006 else { return nil }
         size = a.1.count; phase = a.0 - (a.0 / Self.step).rounded(.down) * Self.step; frames = Int((l - phase) / Self.step); guard frames > 100 else { return nil }; head = build(); asset.resourceLoader.setDelegate(self, queue: q)
     }
+    /// The same for a disc's sound: 7.1.4, nothing lost and nothing packed.
+    init?(_ d: Disc, long l: Double) {
+        long = l; piece = { _ in nil }; asset = AVURLAsset(url: URL(string: "film-sound://\(UUID().uuidString).mov")!); super.init(); let n = 12
+        guard let lay = AVAudioChannelLayout(layoutTag: kAudioChannelLayoutTag_Atmos_7_1_4) else { return nil }; var f: CMAudioFormatDescription?, b: CMBlockBuffer?, a = AudioStreamBasicDescription(mSampleRate: 48000, mFormatID: kAudioFormatLinearPCM, mFormatFlags: kAudioFormatFlagIsFloat | kAudioFormatFlagIsPacked, mBytesPerPacket: UInt32(n * 4), mFramesPerPacket: 1, mBytesPerFrame: UInt32(n * 4), mChannelsPerFrame: UInt32(n), mBitsPerChannel: 32, mReserved: 0)
+        guard CMAudioFormatDescriptionCreate(allocator: nil, asbd: &a, layoutSize: MemoryLayout<AudioChannelLayout>.size, layout: lay.layout, magicCookieSize: 0, magicCookie: nil, extensions: nil, formatDescriptionOut: &f) == noErr, let f, CMAudioFormatDescriptionCopyAsBigEndianSoundDescriptionBlockBuffer(allocator: nil, audioFormatDescription: f, flavor: .quickTimeMovie, blockBufferOut: &b) == noErr, let b else { return nil }
+        entry = Data(count: b.dataLength); guard entry.withUnsafeMutableBytes({ CMBlockBufferCopyDataBytes(b, atOffset: 0, dataLength: b.dataLength, destination: $0.baseAddress!) }) == noErr else { return nil }
+        entry = withUnsafeBytes(of: UInt32(entry.count + 16).bigEndian) { Data($0) } + Data("stsd".utf8) + Data([0, 0, 0, 0, 0, 0, 0, 1]) + entry; size = 1536 * n * 4; frames = Int(l / Self.step); guard frames > 100 else { return nil }; pure = { [weak d] k in d?.frames(at: k * 1536, count: 1536).map { $0.withUnsafeBytes { Data($0) } } }; head = build(); asset.resourceLoader.setDelegate(self, queue: q)
+    }
     private func cut(_ data: Data) -> [(Double, Data)] { var out: [(Double, Data)] = []
         data.withUnsafeBytes { d in for m in Self.boxes(d, 0..<d.count) where m.kind == "moof" && m.all.upperBound <= d.count { for t in Self.boxes(d, m.body) where t.kind == "traf" { let l = Self.boxes(d, t.body); guard let h = l.first(where: { $0.kind == "tfhd" }), Self.u32(d, h.body.lowerBound + 4) == id else { continue }
             let hf = Self.u32(d, h.body.lowerBound); var o = h.body.lowerBound + 8, (dur, z) = usual; if hf & 1 != 0 { o += 8 }; if hf & 2 != 0 { o += 4 }; if hf & 8 != 0 { dur = Self.u32(d, o); o += 4 }; if hf & 16 != 0 { z = Self.u32(d, o) }
@@ -147,29 +155,30 @@ final class Track12: NSObject, AVAssetResourceLoaderDelegate, @unchecked Sendabl
                 for _ in 0..<n { var dd = dur, zz = z; if f & 0x100 != 0 { dd = Self.u32(d, p); p += 4 }; if f & 0x200 != 0 { zz = Self.u32(d, p); p += 4 }; if f & 0x400 != 0 { p += 4 }; if f & 0x800 != 0 { p += 4 }; if place >= 0, zz > 0, place + zz <= d.count { out.append((Double(now) / scale, Data(d[place..<(place + zz)]))) }; now += dd; place += zz } } } } }
         return out }
     private func build() -> Data {
-        func w(_ v: Int) -> Data { withUnsafeBytes(of: UInt32(truncatingIfNeeded: v).bigEndian) { Data($0) } }; func box(_ k: String, _ parts: Data...) -> Data { let b = parts.reduce(Data(), +); return w(b.count + 8) + Data(k.utf8) + b }; func z(_ n: Int) -> Data { Data(count: n) }
+        func w(_ v: Int) -> Data { withUnsafeBytes(of: UInt32(truncatingIfNeeded: v).bigEndian) { Data($0) } }; func box(_ k: String, _ parts: Data...) -> Data { let b = parts.reduce(Data(), +); return w(b.count + 8) + Data(k.utf8) + b }; func z(_ n: Int) -> Data { Data(count: n) }; func far(_ v: Int) -> Data { w(v >> 32) + w(v) }; let raw = pure != nil, each = raw ? 1536 : 1
         let per = 32, whole = frames / per, rest = frames % per, chunks = whole + (rest > 0 ? 1 : 0), dur = frames * 1536, unity = w(0x10000) + z(12) + w(0x10000) + z(12) + w(0x40000000)
-        func moov(_ from: Int) -> Data { var at = Data(capacity: chunks * 4); for k in 0..<chunks { at += w(from + k * per * size) }; let split = rest > 0 && whole > 0
-            let stbl = box("stbl", entry, box("stts", z(4), w(1), w(frames), w(1536)), box("stsc", z(4), w(split ? 2 : 1), w(1), w(whole > 0 ? per : rest), w(1), split ? w(whole + 1) + w(rest) + w(1) : Data()), box("stsz", z(4), w(size), w(frames)), box("stco", z(4), w(chunks), at))
+        func moov(_ from: Int) -> Data { var at = Data(capacity: chunks * 4); for k in 0..<chunks { at += raw ? far(from + k * per * size) : w(from + k * per * size) }; let split = rest > 0 && whole > 0
+            let stbl = box("stbl", entry, box("stts", z(4), w(1), w(frames * each), w(1536 / each)), box("stsc", z(4), w(split ? 2 : 1), w(1), w((whole > 0 ? per : rest) * each), w(1), split ? w(whole + 1) + w(rest * each) + w(1) : Data()), box("stsz", z(4), w(size / each), w(frames * each)), box(raw ? "co64" : "stco", z(4), w(chunks), at))
             return box("moov", box("mvhd", z(12), w(48000), w(dur), w(0x10000), Data([1, 0]), z(10), unity, z(24), w(2)), box("trak", box("tkhd", w(7), z(8), w(1), z(4), w(dur), z(8), z(4), Data([1, 0]), z(2), unity, z(8)), box("mdia", box("mdhd", z(12), w(48000), w(dur), Data([0x55, 0xC4]), z(2)), box("hdlr", z(8), Data("soun".utf8), z(12), Data("Sound\0".utf8)), box("minf", box("smhd", z(8)), box("dinf", box("dref", z(4), w(1), box("url ", w(1)))), stbl)))) }
-        let type = box("ftyp", Data("isom".utf8), w(512), Data("isommp42".utf8)), n = moov(0).count; return type + moov(type.count + n + 8) + w(frames * size + 8) + Data("mdat".utf8)
+        let type = raw ? box("ftyp", Data("qt  ".utf8), w(512), Data("qt  ".utf8)) : box("ftyp", Data("isom".utf8), w(512), Data("isommp42".utf8)), n = moov(0).count; if raw { return type + moov(type.count + n + 16) + w(1) + Data("mdat".utf8) + far(frames * size + 16) }; return type + moov(type.count + n + 8) + w(frames * size + 8) + Data("mdat".utf8)
     }
+    /// One frame of the sound. A piece of the film begins with a whole picture, and that comes a little ahead of its time: the last bits of sound before a cut lie at the start of the next piece. So both sides of a cut are looked through. What is really missing is bridged by the frame before it.
     private func frame(_ k: Int) -> Data? {
-        if let d = kept[k] { return d }; let t = Double(k) * Self.step + phase; guard let p = piece(t + 0.004) else { return nil }
-        for (at, d) in cut(p) where d.count == size { let i = Int(((at - phase) / Self.step).rounded()); if kept[i] == nil { kept[i] = d; order.append(i) } }
-        if order.count > 3000 { for i in order.prefix(1000) { kept[i] = nil }; order.removeFirst(1000) }
-        if let d = kept[k] { return d }; if let near = kept[k - 1], kept[k + 1] != nil || kept[k + 2] != nil { return near }; return nil   // a single missing frame is bridged
-    }
+        if let d = kept[k] { return d }; if let pure { guard let d = pure(k) else { return nil }; kept[k] = d; order.append(k); if order.count > 420 { for i in order.prefix(60) { kept[i] = nil }; order.removeFirst(60) }; return d }; let t = Double(k) * Self.step + phase
+        for x in [t + 0.004, t + 0.6, t - 0.6] where x >= 0 && x < long { guard let p = piece(x) else { if x == t + 0.004 { return nil }; continue }
+            for (at, d) in cut(p) where d.count == size { let i = Int(((at - phase) / Self.step).rounded()); if kept[i] == nil { kept[i] = d; order.append(i) } }; if let d = kept[k] { trim(); return d } }
+        trim(); if let near = kept[k - 1], (1...16).contains(where: { kept[k + $0] != nil }) { return near }; return nil }
+    private func trim() { if order.count > 3000 { for i in order.prefix(1000) { kept[i] = nil }; order.removeFirst(1000) } }
     /// How far sound is ready from a moment on, in seconds.
-    func ready(_ t: Double, _ need: Double) -> Bool { q.sync { let a = Int((t - phase) / Self.step), b = min(frames - 1, a + Int(need / Self.step)); return a >= 0 && a <= b && stride(from: a, through: b, by: 8).allSatisfy { frame($0) != nil } } }
+    func ready(_ t: Double, _ need: Double) -> Bool { q.sync { let a = Int((t - phase) / Self.step), b = min(frames - 1, a + Int(need / Self.step)); return a >= 0 && a <= b && (a...b).allSatisfy { frame($0) != nil } } }
     func reach(_ t: Double) -> Double { q.sync { var k = Int((t - phase) / Self.step); let a = k; while k < frames, k - a < 1000, frame(k) != nil { k += 8 }; return Double(k - a) * Self.step } }
     private(set) var log: [String] = []
     func resourceLoader(_ l: AVAssetResourceLoader, shouldWaitForLoadingOfRequestedResource r: AVAssetResourceLoadingRequest) -> Bool { if Room.trace, let d = r.dataRequest { log.append(String(format: "%.1f+%@", (Double(d.requestedOffset) - Double(head.count)) / Double(size) * Self.step, d.requestsAllDataToEndOfResource ? "all" : "\(d.requestedLength / 1000)k")) }; asks.append(r); pump(); return true }
     func resourceLoader(_ l: AVAssetResourceLoader, didCancel r: AVAssetResourceLoadingRequest) { asks.removeAll { $0 === r } }
     private func pump() { guard !over else { return }
-        asks.removeAll { r in if let i = r.contentInformationRequest { i.contentType = "public.mpeg-4"; i.contentLength = Int64(head.count + frames * size); i.isByteRangeAccessSupported = true }
+        asks.removeAll { r in if let i = r.contentInformationRequest { i.contentType = pure != nil ? "com.apple.quicktime-movie" : "public.mpeg-4"; i.contentLength = Int64(head.count + frames * size); i.isByteRangeAccessSupported = true }
             guard let d = r.dataRequest else { r.finishLoading(); return true }; let end = d.requestsAllDataToEndOfResource ? head.count + frames * size : Int(d.requestedOffset) + d.requestedLength; var o = Int(d.currentOffset), sent = 0
-            while o < end, sent < 400_000 { if o < head.count { let z = min(end, head.count); d.respond(with: head.subdata(in: o..<z)); sent += z - o; o = z; continue }
+            while o < end, sent < (pure != nil ? 4_000_000 : 400_000) { if o < head.count { let z = min(end, head.count); d.respond(with: head.subdata(in: o..<z)); sent += z - o; o = z; continue }
                 let k = (o - head.count) / size, a = (o - head.count) % size; guard k < frames, let f = frame(k) else { break }; let z = min(size, a + end - o); d.respond(with: f.subdata(in: a..<z)); o += z - a; sent += z - a }
             if o >= end { r.finishLoading(); return true }; return false }
         if !asks.isEmpty, !soon { soon = true; q.asyncAfter(deadline: .now() + 0.12) { [weak self] in self?.soon = false; self?.pump() } } }

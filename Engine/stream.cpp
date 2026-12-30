@@ -88,9 +88,9 @@ struct MemoryDisk final : lt::disk_interface, lt::buffer_allocator_interface {
 	void async_hash(lt::storage_index_t, lt::piece_index_t i, lt::span<lt::sha256_hash> v2, lt::disk_job_flags_t, std::function<void(lt::piece_index_t, lt::sha1_hash const&, lt::storage_error const&)> h) override {
 		auto p = store->get(int(i)); int const n2 = v2.empty() ? 0 : files->piece_size2(i);
 		if (!p) { later([=] { h(i, {}, gone()); }); return; }
-		work([=, this]() mutable {
+		work([this, p, i, n2, v2, h = std::move(h)]() mutable {   // `v2` points into what `h` owns: `h` may only be moved, a copy would leave `v2` pointing at memory that is already given back
 			for (int k = 0, off = 0; off < n2 && k < int(v2.size()); ++k, off += lt::default_block_size) v2[k] = lt::hasher256(lt::span<char const>(p->data + off, std::min(lt::default_block_size, n2 - off))).final();
-			lt::sha1_hash const s = lt::hasher(lt::span<char const>(p->data, std::ptrdiff_t(p->size))).final(); later([=] { h(i, s, {}); });
+			lt::sha1_hash const s = lt::hasher(lt::span<char const>(p->data, std::ptrdiff_t(p->size))).final(); later([h = std::move(h), i, s] { h(i, s, {}); });
 		});
 	}
 	void async_hash2(lt::storage_index_t, lt::piece_index_t i, int off, lt::disk_job_flags_t, std::function<void(lt::piece_index_t, lt::sha256_hash const&, lt::storage_error const&)> h) override {
@@ -120,7 +120,7 @@ struct Stream {
 	std::shared_ptr<Store> store = std::make_shared<Store>(); std::unique_ptr<lt::session> ses; lt::torrent_handle tor; std::string stateFile;
 	std::mutex m; std::condition_variable cv; std::set<int> good; std::set<Reader*> readers; Reader peek, soon; std::set<int> socks; std::vector<std::thread> clients;
 	std::atomic<bool> stop{false}; int state = 0, wanted = -1, port = 0, listener = -1; std::string name, error; StreamStatus last{};
-	int64_t cap = 0, size = 0, offset = 0; int plen = 0, first = 0, end = 0; int64_t play = 0; std::map<int, int> asked; int lead = -1; std::set<int> dated; std::map<int, float> coming; int64_t look = -1; bool started = false; std::thread loop, accepting;
+	int64_t cap = 0, size = 0, offset = 0; int plen = 0, first = 0, end = 0; int64_t play = 0; std::map<int, int> asked; int lead = -1; std::set<int> dated; std::map<int, float> coming; int64_t look = -1; bool started = false; std::thread loop, accepting, seeking; int64_t indexA = -1, indexZ = -1;   // where the index of an MP4 lies; A below 0: not found yet, or none
 
 	bool const trace = getenv("TRACE"); Clock::time_point const born = Clock::now(); long long since() const { return std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - born).count(); }
 	vault::FilmRef disk; std::string key; std::set<int> lifted; int64_t reused = 0;   // pieces that came from the disk: the library doesn't know about them
@@ -136,9 +136,27 @@ struct Stream {
 	/// Something is needed and hardly anybody is there: asks again who shares it, soon at first and then more and more rarely.
 	void call() { bool need; { std::lock_guard l(m); need = state == 1 && cap > 0 && last.peers < 4 && !coming.empty(); } if (!need) { if (last.peers >= 8) calls = 0; return; }
 		if (Clock::now() - called < std::chrono::seconds(std::min(120, 8 << std::min(calls, 4)))) return; called = Clock::now(); ++calls; tor.force_reannounce(0); tor.force_dht_announce(); }
+	bool boxed = false, sought = false;   // boxed: an MP4. sought: its index has been found, or there is none
+	bool indexed(int p) const { return indexA >= 0 && p >= pieceAt(indexA) && p <= pieceAt(indexZ - 1); }
+	/// Everything that opens the film is here.
+	bool opens() const { if (state != 1 || !here(first) || !here(end - 1) || (boxed && !sought)) return false; if (indexA >= 0) for (int p = pieceAt(indexA); p <= pieceAt(indexZ - 1); ++p) if (!here(p)) return false; return true; }
+	/// A few bytes from anywhere, as soon as they come. The download of the film stays where it is.
+	bool take(int64_t pos, int64_t n, unsigned char* out) { Reader me; me.pos = pos; me.len = n; me.waiting = me.peek = true; { std::lock_guard l(m); readers.insert(&me); } int64_t done = 0; int turn = 0;
+		while (done < n && !stop) { int const p = pieceAt(pos + done); lift(p); int64_t const in = (offset + pos + done) % plen; if (auto d = store->get(p)) if (int64_t const k = std::min(n - done, d->run(in)); k > 0) { memcpy(out + done, d->data + in, size_t(k)); done += k; continue; } if (turn++ % 5 == 0) aim(); std::unique_lock l(m); cv.wait_for(l, std::chrono::milliseconds(100)); }
+		{ std::lock_guard l(m); readers.erase(&me); } return done == n; }
+	/// An MP4 keeps its index in one piece, mostly at the end and often many megabytes long. Without all of it nothing plays, so it is found first and counts as part of the start.
+	void seek() {
+		{ std::unique_lock l(m); while (!stop && (state != 1 || cap <= 0)) { if (state == 2) return; cv.wait_for(l, std::chrono::milliseconds(200)); } if (stop || !boxed) return; }
+		int64_t pos = 0, a = -1, z = -1; for (int n = 0; n < 64 && pos + 16 <= size; ++n) { unsigned char h[16]; if (!take(pos, 16, h)) return; int64_t const s = vault::box(h, size - pos); if (s < 8) break; if (memcmp(h + 4, "moov", 4) == 0) { a = pos; z = std::min(size, pos + s); break; } pos += s; }
+		std::lock_guard l(m); sought = true; indexA = a; indexZ = z; if (disk) { int64_t const in = offset - int64_t(first) * plen; if (a < 0) disk->tail = 0; else if (a < size / 2) { disk->lead = in + z; disk->tail = 0; } else disk->tail = disk->size - (in + a); disk->dirty = true; }
+		if (trace) printf("  [%5lld ms] index at %lld, %lld KB\n", since(), (long long)a, (long long)(z - a) >> 10); cv.notify_all();
+	}
+	/// Pieces that are only in memory go to the disk too. The first time there was no room for them, or it was too busy.
+	void mend(int most) { std::vector<std::pair<int, PieceRef>> l; vault::FilmRef d; { std::lock_guard g(m); if (!disk || state != 1) return; d = disk; for (int p : store->list()) if (p >= first && p < end && good.count(p) && !d->has(p - first)) if (auto x = store->get(p); x && int64_t(x->size) >= d->length(p - first)) { l.emplace_back(p - first, x); if (int(l.size()) >= most) break; } } for (auto& [i, x] : l) vault::Vault::one().put(d, i, x->data, x); }
 	/// A place on the disk, only once the film is really opened. Call it holding `m`.
 	void settle() {
 		auto const& ti = info; if (!ti || disk) return; disk = vault::Vault::one().enter(key, std::min(ti->layout().total_size(), int64_t(end) * plen) - int64_t(first) * plen, plen);
+		if (disk) { if (!boxed) disk->tail = 0; else if (disk->tail == 0 && disk->lead == 0) disk->tail = -1; }
 		if (disk && access((disk->path + ".torrent").c_str(), F_OK) != 0) { auto const in = ti->info_section(); std::ofstream o(disk->path + ".torrent", std::ios::binary); o << "d4:info"; o.write(in.data(), long(in.size())); o << "e"; o.close(); chmod((disk->path + ".torrent").c_str(), 0600); }   // the list of files, so next time it opens without asking anyone
 	}
 	/// Only got ready: it knows who shares the film, is connected and has asked them for a turn, but fetches nothing of it. When Play comes, they answer at once.
@@ -150,7 +168,7 @@ struct Stream {
 		for (auto i : fs.file_range()) if (!fs.pad_file_at(i) && video(i) && fs.file_size(i) > most) { best = int(i); most = fs.file_size(i); }
 		if (wanted >= 0 && wanted < fs.num_files()) best = wanted;
 		std::lock_guard l(m); if (best < 0) { state = 2; error = "This torrent has no video."; cv.notify_all(); return; }
-		lt::file_index_t const f(best); size = fs.file_size(f); offset = fs.file_offset(f); plen = fs.piece_length(); name = std::string(fs.file_name(f)); first = pieceAt(0); end = pieceAt(size - 1) + 1; info = ti; if (cap > 0) settle();
+		lt::file_index_t const f(best); size = fs.file_size(f); offset = fs.file_offset(f); plen = fs.piece_length(); name = std::string(fs.file_name(f)); first = pieceAt(0); end = pieceAt(size - 1) + 1; { std::string n = name; for (auto& c : n) c = char(tolower(c)); for (char const* e : {".mp4", ".m4v", ".mov"}) if (n.size() > 4 && n.compare(n.size() - 4, 4, e) == 0) boxed = true; } info = ti; if (cap > 0) settle();
 		state = 1; cv.notify_all();
 	}
 
@@ -194,14 +212,19 @@ struct Stream {
 		for (auto it = a.when.begin(); it != a.when.end();) if (!keep.count(it->first)) it = a.when.erase(it); else ++it;
 	}
 
+	std::atomic<int64_t> beyond{0};   // how much of the film lies ready without a gap, from where it is being read
+	int64_t wish = 0;   // somebody wants this film ready for later: so much from `play` on
+	bool resting = false;   // a phone: load a long stretch at once, then leave the network alone until a third of it is left. Topping up without end keeps the radio awake for a whole film
 	/// Decides what to keep, what to fetch and what to drop. Runs whenever something changes.
 	void plan() {
+		if (std::vector<int> off; [&] { std::lock_guard l(m); if (cap > 0 || asked.empty()) return false; for (auto& a : asked) off.push_back(a.first); asked.clear(); lead = -1; dated.clear(); coming.clear(); return true; }()) {   // laid aside: what is here stays, nothing more comes
+			tor.clear_piece_deadlines(); std::vector<std::pair<lt::piece_index_t, lt::download_priority_t>> none; for (int p : off) none.emplace_back(lt::piece_index_t(p), lt::dont_download); tor.prioritize_pieces(none); }
 		if (!whole) return;   // nothing can be asked for before the library has the list too
 		std::map<int, int> want; std::vector<int> urgent; int leadNow; int64_t speed;
 		{
 			std::lock_guard l(m); if (state != 1 || cap <= 0) return; speed = last.speed;
 			int const head = std::max(1, int((4 << 20) / plen)), tail = std::max(1, int((6 << 20) / plen)), budget = std::max(8, int(cap / plen));
-			auto pinned = [&](int p) { return p < first + head || p >= end - tail; };
+			auto pinned = [&](int p) { return p < first + head || p >= end - tail || indexed(p) || (boxed && !sought); };   // whoever reads the index isn't watching there
 			for (auto* r : readers) if (int p = pieceAt(r->pos); !r->peek && !pinned(p)) play = r->pos;
 			auto const heldList = store->list(); std::set<int> const held(heldList.begin(), heldList.end());
 			if (!started) { started = true; for (int64_t b = 0; b < (2 << 20); b += plen) for (int p : {first + int(b / plen), end - 1 - int(b / plen)}) if (p >= first && p < end && !here(p)) started = false; }
@@ -210,14 +233,17 @@ struct Stream {
 			int const at = pieceAt(play), room = std::max(4, budget - head - tail), back = room / 5, ahead = room - back;
 			for (int i = 0; i < head; ++i) want[first + i] = 6;                  // file header and seek index stay in memory
 			for (int i = 0; i < tail; ++i) want[end - 1 - i] = 6;
+			if (indexA >= 0) for (int p = pieceAt(indexA); p <= pieceAt(indexZ - 1); ++p) want[p] = 6;
 			for (int p = std::max(first, at - back); p < at; ++p) want[p] = 1;   // a little of the past, for short rewinds
-			int64_t const reach = disk && cap > (100 << 20) ? std::min<int64_t>(int64_t(1) << 30, vault::Vault::one().limit() / 4) : 0;   // with room on the disk it reads on far beyond what memory holds
+			int64_t const most = disk ? vault::Vault::one().limit() : 0, reach = disk && cap > (100 << 20) || disk && wish > 0 ? std::max(std::min<int64_t>(int64_t(1) << 30, most / (vault::Vault::one().lean ? 2 : 4)), std::min(wish, most / 10 * 9)) : 0;   // with room on the disk it reads on far beyond what memory holds
 			if (disk) disk->play = offset + play - int64_t(first) * plen;
-			for (int i = 0, used = 0; used < ahead && at + i < end && (i < ahead || i * int64_t(plen) < reach); ++i) { if (disk && disk->has(at + i - first) && (!held.count(at + i) || i * int64_t(plen) > (48 << 20))) continue; ++used; if (hungry && i * int64_t(plen) >= (4 << 20) && !held.count(at + i)) continue; want[at + i] = i * int64_t(plen) < (24 << 20) ? 7 : i < ahead / 2 ? 5 : 3; if (look >= 0 && !here(at + i)) want[at + i] = 0; }
+			if (vault::Vault::one().lean && reach > (96 << 20)) { int64_t run = 0; for (int p = at; p < end && run < reach && here(p); ++p) run += plen; beyond = run; bool const done = at + run / plen >= end; if (hungry || (!done && run < (wish > 0 ? reach - 4 * int64_t(plen) : reach / 3))) resting = false; else if (done || run >= reach - 2 * int64_t(plen)) resting = true; } else resting = false;
+			for (int i = 0, used = 0; used < ahead && at + i < end && (i < ahead || i * int64_t(plen) < reach); ++i) { if (disk && disk->has(at + i - first) && (!held.count(at + i) || i * int64_t(plen) > (48 << 20))) continue; if (resting && !here(at + i)) continue; ++used; if (hungry && i * int64_t(plen) >= (4 << 20) && !held.count(at + i)) continue; want[at + i] = i * int64_t(plen) < (24 << 20) ? 7 : i < ahead / 2 ? 5 : 3; if (look >= 0 && !here(at + i)) want[at + i] = 0; }
 			bool real = false; for (auto* r : readers) if (!r->peek && r->waiting && !here(pieceAt(r->pos))) real = true;   // the player's own requests always beat a guess
 			std::set<int> seen; for (auto* r : readers) if (r->waiting && !(r->peek && real)) for (int i = 0; i < (!r->peek ? 2 : r->len ? pieceAt(std::min(size - 1, r->pos + r->len - 1)) - pieceAt(r->pos) + 1 : std::max(2, int((3 << 20) / plen))); ++i) { int p = pieceAt(r->pos) + i; if (p < end && seen.insert(p).second) { want[p] = 7; if (!here(p)) urgent.push_back(p); } }
 			for (int i = 0; i * int64_t(plen) < (4 << 20) || i < 2; ++i) { int p = at + i; if (p < end && !here(p) && seen.insert(p).second) urgent.push_back(p); }
 			for (int i = 0; i * int64_t(plen) < (2 << 20) || i < 1; ++i) { int p = end - 1 - i; if (p > at && !here(p) && seen.insert(p).second) urgent.insert(urgent.begin() + std::min<long>(1 + i, long(urgent.size())), p); }   // the seek index is at the end: fetch both ends together
+			if (indexA >= 0) for (int p = pieceAt(indexA), k = 0; p <= pieceAt(indexZ - 1) && k < 12; ++p) if (!here(p) && seen.insert(p).second) urgent.insert(urgent.begin() + std::min<long>(1 + k++, long(urgent.size())), p);   // all of an MP4's index, before anything further on
 			leadNow = urgent.empty() ? -1 : urgent.front();
 			coming.clear(); for (auto& [p, v] : want) if (!here(p)) coming[p] = v >= 7 ? .8f : v >= 3 ? .55f : .3f; for (int p : urgent) coming[p] = 1;   // for the pulse under the timeline
 			for (int p : heldList) if (!want.count(p)) { good.erase(p); if (lifted.erase(p)) store->drop(p); else tor.evict_piece(lt::piece_index_t(p)); asked.erase(p); }
@@ -234,19 +260,29 @@ struct Stream {
 		}
 	}
 
+	// A phone pays for every packet. TCP is left to the system, while uTP is taken apart packet by packet in here. To begin with everybody is welcome, or a film would take seconds longer to start; once a good stretch of the film lies ready, nobody new comes in over uTP. And while loading rests, next to nothing is sent out either, or the radio would never sleep.
+	int mode = -1, well = 0; bool packets = true; Clock::time_point planned{};
+	bool pressed() { std::lock_guard l(m); if (!started || (!resting && beyond < (48 << 20))) return true; for (auto* r : readers) if (r->waiting) return true; return false; }
+	void ease(bool pressing) {
+		if (!vault::Vault::one().lean) return; { std::lock_guard l(m); well = !pressing && last.peers >= 20 && (resting || beyond > (64 << 20)) ? std::min(well + 1, 40) : pressing ? 0 : std::max(0, well - 1); }
+		if (bool const open = well < (packets ? 20 : 4); open != packets) { packets = open; lt::settings_pack p; p.set_bool(lt::settings_pack::enable_outgoing_utp, open); p.set_bool(lt::settings_pack::enable_incoming_utp, open); ses->apply_settings(p); }
+		int const now = resting ? 1 : 0; if (now != mode) { mode = now; lt::settings_pack p; p.set_int(lt::settings_pack::upload_rate_limit, resting ? 16 << 10 : 192 << 10); ses->apply_settings(p); }
+	}
 	void run() {
-		auto stats = Clock::now();
+		auto stats = Clock::now(); bool const lean = vault::Vault::one().lean;
 		while (!stop) {
-			ses->wait_for_alert(std::chrono::milliseconds(30)); std::vector<lt::alert*> v; ses->pop_alerts(&v);
+			bool const pressing = !lean || pressed(); if (!pressing) std::this_thread::sleep_for(std::chrono::milliseconds(60));   // nobody waits: take the news in handfuls
+			ses->wait_for_alert(std::chrono::milliseconds(resting ? 250 : 30)); std::vector<lt::alert*> v; ses->pop_alerts(&v);
 			for (auto* a : v) {
 				if (auto* p = lt::alert_cast<lt::piece_finished_alert>(a)) { std::lock_guard l(m); int const i = int(p->piece_index); if (auto x = store->get(i)) { good.insert(i); lifted.erase(i); if (disk && i >= first && i < end && int64_t(x->size) >= disk->length(i - first)) vault::Vault::one().put(disk, i - first, x->data, x); } if (trace && since() < 14000) printf("  [%5lld ms] piece %d (of %d-%d, %d KB each)\n", since(), int(p->piece_index), first, end - 1, plen >> 10); cv.notify_all(); }
 				else if (lt::alert_cast<lt::metadata_received_alert>(a)) { whole = true; if (auto ti = tor.torrent_file()) ready(ti); }
 				else if (auto* e = lt::alert_cast<lt::torrent_error_alert>(a)) { std::lock_guard l(m); state = 2; error = e->message(); cv.notify_all(); }
 				else if (auto* s = lt::alert_cast<lt::state_update_alert>(a)) for (auto& t : s->status) { std::lock_guard l(m); last.peers = t.num_peers; last.seeds = t.num_seeds; last.speed = t.download_payload_rate; last.received = t.total_payload_download; last.wasted = t.total_redundant_bytes + t.total_failed_bytes; if (trace && since() < 14000) printf("  [%5lld ms] %d connected, %d known, %d KB/s, %lld KB in, %d good pieces\n", since(), t.num_peers, t.list_peers, t.download_payload_rate >> 10, (long long)t.total_payload_download >> 10, int(good.size())); }
 			}
-			if (Clock::now() - stats > std::chrono::milliseconds(trace ? 250 : 500)) { stats = Clock::now(); ses->post_torrent_updates(); if (whole) call(); bool idle; { std::lock_guard l(m); idle = cap <= 0 && state == 1; } if (idle) greet(); }
+			if (Clock::now() - stats > std::chrono::milliseconds(trace ? 250 : 500)) { stats = Clock::now(); ses->post_torrent_updates(); if (whole) call(); mend(4); ease(pressing); bool idle; { std::lock_guard l(m); idle = cap <= 0 && state == 1; } if (idle) greet(); }
 			if (late && since() > 400) { auto const in = late->info_section(); if (!whole) tor.set_metadata(lt::span<char const>(in.data(), in.size())); late = nullptr; }
-			plan(); if (whole) aim();
+			if (!pressing && Clock::now() - planned < std::chrono::milliseconds(300)) continue;
+			planned = Clock::now(); plan(); if (whole) aim();
 		}
 	}
 
@@ -305,7 +341,8 @@ extern "C" void* stream_open(char const* hash, char const* trackers, int file, i
 	try {
 		lt::session_params sp;
 		if (std::ifstream f(s->stateFile, std::ios::binary); f) { std::vector<char> b((std::istreambuf_iterator<char>(f)), {}); try { sp = lt::read_session_params(b, lt::session::save_dht_state); } catch (...) {} }   // known DHT nodes make starting faster
-		sp.settings = settings(); if (capacity <= 0) sp.settings.set_int(lt::settings_pack::connections_limit, 60); auto store = s->store; store->wrote = [s] { s->cv.notify_all(); }; sp.disk_io_constructor = [store](lt::io_context& io, lt::settings_interface const&, lt::counters&) { return std::make_unique<MemoryDisk>(io, store); };
+		sp.settings = settings(); if (capacity <= 0) sp.settings.set_int(lt::settings_pack::connections_limit, 60); else if (vault::Vault::one().lean) sp.settings.set_int(lt::settings_pack::connections_limit, 90); if (vault::Vault::one().lean) { using S = lt::settings_pack; sp.settings.set_int(S::upload_rate_limit, 192 << 10); sp.settings.set_int(S::unchoke_slots_limit, 4); }
+		auto store = s->store; store->wrote = [s] { s->cv.notify_all(); }; sp.disk_io_constructor = [store](lt::io_context& io, lt::settings_interface const&, lt::counters&) { return std::make_unique<MemoryDisk>(io, store); };
 		s->ses = std::make_unique<lt::session>(std::move(sp));
 		lt::add_torrent_params p = lt::parse_magnet_uri(std::string("magnet:?xt=urn:btih:") + hash); p.save_path = "/nonexistent";
 		std::shared_ptr<lt::torrent_info const> known; { std::string h; for (char const* c = hash; *c && h.size() < 64; ++c) if (isalnum((unsigned char)*c)) h += char(tolower(*c)); s->key = "t-" + h + "-" + (file < 0 ? std::string("x") : std::to_string(file)); auto& v = vault::Vault::one();
@@ -318,10 +355,10 @@ extern "C" void* stream_open(char const* hash, char const* trackers, int file, i
 	} catch (std::exception const& e) { s->state = 2; s->error = e.what(); }
 	s->listener = socket(AF_INET, SOCK_STREAM, 0); sockaddr_in a{}; a.sin_family = AF_INET; a.sin_addr.s_addr = htonl(INADDR_LOOPBACK); socklen_t n = sizeof a;
 	if (bind(s->listener, reinterpret_cast<sockaddr*>(&a), n) == 0 && ::listen(s->listener, 16) == 0 && getsockname(s->listener, reinterpret_cast<sockaddr*>(&a), &n) == 0) s->port = ntohs(a.sin_port);
-	s->accepting = std::thread([s] { s->listen(); }); if (s->state != 2) s->loop = std::thread([s] { s->run(); });   // also when the list of files is known from the start: this thread is what fetches the film
+	s->accepting = std::thread([s] { s->listen(); }); if (s->state != 2) s->loop = std::thread([s] { s->run(); }), s->seeking = std::thread([s] { s->seek(); });   // also when the list of files is known from the start: this thread is what fetches the film
 	return s;
 }
-extern "C" void stream_room(void* p, int64_t capacity) { auto* s = static_cast<Stream*>(p); bool woke; { std::lock_guard l(s->m); woke = s->cap <= 0 && capacity > 0; s->cap = capacity; if (woke && s->state == 1) s->settle(); } if (woke && s->ses) { lt::settings_pack p; p.set_int(lt::settings_pack::connections_limit, 220); s->ses->apply_settings(p); } }
+extern "C" void stream_room(void* p, int64_t capacity) { auto* s = static_cast<Stream*>(p); bool woke; { std::lock_guard l(s->m); woke = s->cap <= 0 && capacity > 0; s->cap = capacity; if (woke && s->state == 1) s->settle(); } if (woke && s->ses) { lt::settings_pack p; p.set_int(lt::settings_pack::connections_limit, vault::Vault::one().lean ? 90 : 220); s->ses->apply_settings(p); } }
 extern "C" int stream_port(void* p) { return static_cast<Stream*>(p)->port; }
 extern "C" StreamStatus stream_status(void* p) {
 	auto* s = static_cast<Stream*>(p); std::lock_guard l(s->m); StreamStatus r = s->last; r.received += s->reused; r.state = s->state; r.size = s->size; { std::lock_guard k(s->store->m); r.held = s->store->held; r.peak = s->store->peak; }
@@ -356,11 +393,22 @@ extern "C" int64_t stream_read(void* p, int64_t pos, int64_t length, char* out) 
 	}
 	return done;
 }
+extern "C" int64_t stream_run(void* p, int64_t pos) {
+	auto* s = static_cast<Stream*>(p); std::lock_guard l(s->m); if (s->state != 1 || pos < 0 || pos >= s->size) return 0; int64_t at = pos;
+	while (at < s->size) { int const i = s->pieceAt(at); int64_t const in = (s->offset + at) % s->plen; if (s->here(i)) { at += s->plen - in; continue; } if (auto r = s->store->get(i)) at += r->run(in); break; }
+	return std::min(at, s->size) - pos;
+}
+extern "C" int64_t stream_kept(void* p, int64_t pos) {
+	auto* s = static_cast<Stream*>(p); std::lock_guard l(s->m); if (s->state != 1 || !s->disk || pos < 0 || pos >= s->size) return 0; int64_t at = pos; while (at < s->size && s->disk->has(s->pieceAt(at) - s->first)) at += s->plen - (s->offset + at) % s->plen; return std::min(at, s->size) - pos;
+}
+extern "C" int stream_opens(void* p) { auto* s = static_cast<Stream*>(p); std::lock_guard l(s->m); return s->opens() ? 1 : 0; }
+extern "C" void stream_want(void* p, int64_t pos, int64_t bytes) { auto* s = static_cast<Stream*>(p); std::lock_guard l(s->m); if (pos < 0) { s->wish = 0; return; } s->wish = bytes; if (s->state == 1 && pos < s->size) s->play = pos; }
+extern "C" void stream_key(void* p, char* out, int n) { strlcpy(out, static_cast<Stream*>(p)->key.c_str(), size_t(n)); }
 extern "C" void stream_label(void* p, int64_t at, char const* word) { static_cast<Stream*>(p)->label.set(at, word); }
 extern "C" void stream_close(void* p) {
 	auto* s = static_cast<Stream*>(p); auto t0 = Clock::now(); bool const trace = getenv("CLOSE_TRACE"); auto mark = [&](char const* w) { if (trace) printf("  close: %s at %lld ms\n", w, (long long)std::chrono::duration_cast<std::chrono::milliseconds>(Clock::now() - t0).count()); };
 	{ std::lock_guard l(s->m); s->stop = true; for (int x : s->socks) shutdown(x, SHUT_RDWR); } s->cv.notify_all();
-	shutdown(s->listener, SHUT_RDWR); ::close(s->listener); if (s->accepting.joinable()) s->accepting.join(); mark("listener"); if (s->loop.joinable()) s->loop.join(); mark("loop"); for (auto& t : s->clients) t.join(); mark("clients");
+	shutdown(s->listener, SHUT_RDWR); ::close(s->listener); if (s->accepting.joinable()) s->accepting.join(); mark("listener"); if (s->loop.joinable()) s->loop.join(); if (s->seeking.joinable()) s->seeking.join(); mark("loop"); s->mend(64); for (auto& t : s->clients) t.join(); mark("clients");
 	if (s->ses) {
 		if (!s->stateFile.empty()) try { auto b = lt::write_session_params_buf(s->ses->session_state(lt::session::save_dht_state), lt::session::save_dht_state); std::ofstream(s->stateFile, std::ios::binary).write(b.data(), long(b.size())); } catch (...) {}
 		mark("state"); if (s->tor.is_valid()) s->ses->remove_torrent(s->tor); auto rest = s->ses->abort(); s->ses.reset(); mark("abort"); { auto wait = std::move(rest); } mark("session");
