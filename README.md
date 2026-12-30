@@ -30,15 +30,15 @@ That's the idea behind the whole app: **nothing should remind you that you're us
 
 <img src=".github/media/home.webp" width="100%" alt="Velvet's Home on a Mac, filled edge to edge with the artwork of Dune: Part Two">
 
-<br><br>
+<br>
 
 <img src=".github/media/trailer.webp" width="100%" alt="The page of Dune: Part Two with its trailer running behind the title">
 
-<br><br>
+<br>
 
 <img src=".github/media/film.webp" width="100%" alt="The page of Blade Runner 2049, with trailers and clips below the artwork">
 
-<br><br>
+<br>
 
 <img src=".github/media/iphone.webp" width="100%" alt="Velvet on three iPhones, showing Spider-Man: Across the Spider-Verse, Blade Runner 2049 and Dune: Part Two">
 

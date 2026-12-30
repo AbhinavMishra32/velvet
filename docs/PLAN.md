@@ -1,4 +1,4 @@
-# AtmosCinema (working name)
+# Velvet: plan and design notes
 
 A native Mac app with an Apple TV-style interface, real Dolby Atmos, and add-ons in the open Stremio format.
 
