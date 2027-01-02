@@ -98,11 +98,17 @@ struct Spill: NSViewRepresentable {
         nonisolated private static func image(_ out: [UInt8], _ w: Int, _ h: Int) -> CGImage? { CGDataProvider(data: Data(out) as CFData).flatMap { CGImage(width: w, height: h, bitsPerComponent: 8, bitsPerPixel: 32, bytesPerRow: w * 4, space: CGColorSpace(name: CGColorSpace.sRGB)!, bitmapInfo: CGBitmapInfo(rawValue: CGImageAlphaInfo.premultipliedFirst.rawValue | CGBitmapInfo.byteOrder32Little.rawValue), provider: $0, decode: nil, shouldInterpolate: true, intent: .defaultIntent) } }
     }
 }
+/// The same light, also on a photograph of the page: there it is the picture that the one on the screen has drawn last.
+struct Foot: View {
+    @Environment(\.photo) private var photo; let id: String, art: CGImage?, pane: CGSize, foot: CGFloat, light: Bool; var kind = Spill.Kind.home, fit: Preview.Fit? = nil
+    var body: some View { if !photo { Spill(id: id, art: art, pane: pane, foot: foot, light: light, kind: kind, fit: fit) } else if let i = Spills.shared.drawn(id, kind, light) { Image(decorative: i, scale: 1).resizable().interpolation(.high) } }
+}
 /// Knows the light of every picture that ends in it, and hands on the light of the running trailer.
 @MainActor final class Spills {
     static let shared = Spills(); nonisolated static let desk = DispatchQueue(label: "spill", qos: .userInitiated)
     let plates = NSHashTable<Spill.Plate>.weakObjects(); private(set) var live: (id: String, e: Embers, slow: Embers)?; private let known = NSMapTable<CGImage, Box>.weakToStrongObjects(); private final class Box { let e: Embers; init(_ e: Embers) { self.e = e } }
     func of(_ i: CGImage) async -> Embers? { if let b = known.object(forKey: i) { return b.e }; let e = await Task.detached(priority: .userInitiated) { Embers(i) }.value; if let e { known.setObject(Box(e), forKey: i) }; return e }
+    func drawn(_ id: String, _ kind: Spill.Kind, _ light: Bool) -> CGImage? { for p in plates.allObjects { if let s = p.s, s.id == id, s.kind == kind, s.light == light, let c = p.layer?.contents, CFGetTypeID(c as CFTypeRef) == CGImage.typeID { return (c as! CGImage) } }; return nil }
     private var last = 0.0
     /// As often as there is a new picture. How far it goes with each depends on the time that has passed, so a cut in the trailer is there at once and yet no flash.
     func burn(_ id: String?, _ e: Embers?) { let was = live?.id, now = CACurrentMediaTime(), d = min(0.25, now - last); last = now

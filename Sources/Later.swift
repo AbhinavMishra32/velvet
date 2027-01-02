@@ -175,7 +175,8 @@ final class Herald: NSObject, UNUserNotificationCenterDelegate, @unchecked Senda
     /// Asked the first time a film is loaded for later, when the reason is plain to see.
     @MainActor func ask() { if !Self.off { UNUserNotificationCenter.current().requestAuthorization(options: [.alert, .sound]) { _, _ in } } }
     @MainActor func tell(_ j: Job) { guard !Self.off else { return }; Later.shared.nudge?(); let c = UNMutableNotificationContent(); c.title = j.full; c.body = "Ready to play"; c.sound = .default; c.userInfo = ["id": j.id]; UNUserNotificationCenter.current().add(UNNotificationRequest(identifier: "ready/" + j.id, content: c, trigger: nil)) }
-    func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse) async { guard let id = r.notification.request.content.userInfo["id"] as? String else { return }; await MainActor.run { if let j = Later.shared.job(id) { Later.shared.open?(j) } } }
+    @MainActor var show: ((String) -> Void)?
+    func userNotificationCenter(_ c: UNUserNotificationCenter, didReceive r: UNNotificationResponse) async { if let s = r.notification.request.content.userInfo["show"] as? String { return await MainActor.run { show?(s) } }; guard let id = r.notification.request.content.userInfo["id"] as? String else { return }; await MainActor.run { if let j = Later.shared.job(id) { Later.shared.open?(j) } } }
     func userNotificationCenter(_ c: UNUserNotificationCenter, willPresent n: UNNotification) async -> UNNotificationPresentationOptions { [] }
 }
 

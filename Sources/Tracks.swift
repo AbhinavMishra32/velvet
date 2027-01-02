@@ -37,9 +37,10 @@ final class Captions: ObservableObject {
 }
 
 struct CaptionView: View {
-    @ObservedObject var c: Captions; let height: CGFloat
-    var body: some View {
-        Text(c.line).font(.system(size: max(20, height * 0.036), weight: .semibold)).multilineTextAlignment(.center).lineSpacing(2).foregroundStyle(.white)
+    @ObservedObject var c: Captions; let height: CGFloat; @AppStorage("textSize", store: Taste.store) private var size = 1.0; @AppStorage("textLook", store: Taste.store) private var look = "light"
+    var body: some View { let s = max(20, height * 0.036) * size
+        Text(c.line).font(.system(size: s, weight: .semibold)).multilineTextAlignment(.center).lineSpacing(2).foregroundStyle(look == "warm" ? Color(red: 1, green: 0.88, blue: 0.56) : .white)
+            .padding(.horizontal, look == "plate" ? s * 0.5 : 0).padding(.vertical, look == "plate" ? s * 0.22 : 0).background(.black.opacity(look == "plate" && !c.line.isEmpty ? 0.72 : 0), in: RoundedRectangle(cornerRadius: s * 0.34, style: .continuous))
             .shadow(color: .black.opacity(0.9), radius: 1.5).shadow(color: .black.opacity(0.7), radius: 6).frame(maxWidth: 1000).padding(.horizontal, 60).allowsHitTesting(false)
     }
 }
@@ -84,7 +85,8 @@ struct TrackList: View {
                     ForEach(model.found) { t in Platter(on: model.text == t.id, tap: { model.read(t) }) { label(t.name, t.note, model.text == t.id) } }
                     if model.looking { Text("Looking for more…").font(.system(size: 13)).foregroundStyle(.secondary).padding(14) }
                     if !model.problem.isEmpty { Text(model.problem).font(.system(size: 13)).foregroundStyle(.secondary).padding(14) }
-                } }.padding(.horizontal, 8).padding(.bottom, 10) }.scrollBounceBehavior(.basedOnSize) }
+                } }.padding(.horizontal, 8).padding(.bottom, 10) }.scrollBounceBehavior(.basedOnSize)
+                HStack(spacing: 0) { ForEach([Float(1), 1.25, 1.5, 2], id: \.self) { x in Button { withAnimation(Motion.small) { model.pace = x } } label: { Text(x == 1 ? "Normal" : String(format: "%g×", x)).font(.system(size: 15, weight: model.pace == x ? .bold : .medium)).monospacedDigit().opacity(model.pace == x ? 1 : 0.55).frame(maxWidth: .infinity).frame(height: 40).contentShape(Rectangle()) }.buttonStyle(Press()).accessibilityAddTraits(model.pace == x ? .isSelected : []) } }.padding(.horizontal, 14).padding(.top, 4).padding(.bottom, 10).overlay(alignment: .top) { Rectangle().fill(.white.opacity(0.12)).frame(height: 0.5).padding(.horizontal, 22) }.accessibilityElement(children: .contain).accessibilityLabel("Speed") }
             Spacer(minLength: 0)
             }
         }

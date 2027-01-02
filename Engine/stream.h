@@ -4,7 +4,7 @@
 #ifdef __cplusplus
 extern "C" {
 #endif
-typedef struct { int state; /* 0 finding, 1 ready, 2 failed */ int peers, seeds; int64_t speed, held, peak, size, received, wasted; char name[512], error[256]; } StreamStatus;
+typedef struct { int state; /* 0 finding, 1 ready, 2 failed */ int peers, seeds, giving; /* giving: how many of them let us load from them right now */ int64_t speed, held, peak, size, received, wasted; char name[512], error[256]; } StreamStatus;
 /// Starts streaming one file of a torrent. What has arrived is kept in the vault, if there is one. `trackers` is newline-separated. file < 0 picks the largest video.
 void *stream_open(const char *hash, const char *trackers, int file, int64_t capacity, const char *state_file);
 /// Local address of the file (this Mac only), available at once; requests wait until data arrives.

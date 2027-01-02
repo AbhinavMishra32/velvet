@@ -173,7 +173,7 @@ struct Stream {
 	}
 
 	// MARK: exact aim. The library fills a piece from its start, up to 16 MB before the byte the film needs. This asks for the needed blocks themselves, in order.
-	struct Aim { int64_t last = -1, look = -1; std::map<lt::piece_block, Clock::time_point> when; std::atomic<bool> queued{false}; }; std::shared_ptr<Aim> aiming = std::make_shared<Aim>();
+	struct Aim { int64_t last = -1, look = -1; std::map<lt::piece_block, Clock::time_point> when; std::atomic<bool> queued{false}; std::atomic<int> giving{0}; }; std::shared_ptr<Aim> aiming = std::make_shared<Aim>();
 	void aim() {
 		std::vector<std::pair<int64_t, int64_t>> spans; bool waits = false, glance = false; int64_t front = -1, look = -1;
 		{
@@ -195,7 +195,7 @@ struct Stream {
 		if (need.empty()) return;
 		struct Peer { lt::aux::peer_connection* c; double rate; int load; bool sent = false; }; std::vector<Peer> peers;
 		for (auto* c : std::vector<lt::aux::peer_connection*>(t.begin(), t.end())) { if (c->is_disconnecting() || c->is_connecting() || c->has_peer_choked() || c->no_download()) continue; double const rate = double(std::max(c->statistics().download_payload_rate(), 48 << 10)); c->max_out_request_queue(std::clamp(int(rate * .4 / B) + 1, 4, 200)); peers.push_back({c, rate, 0}); }   // nobody is asked for more than .4 s ahead, so a jump never waits long
-		if (peers.empty()) return;
+		a.giving = int(peers.size()); if (peers.empty()) return;
 		bool const jumped = waits && (a.last < 0 || front < a.last || front > a.last + (12 << 20)); if (front >= 0 && (waits || front > a.last)) a.last = front;
 		bool const turned = glance && look >= 0 && look != a.look; if (turned || look < 0) a.look = look;
 		if (jumped || turned) { a.when.clear();   // everything asked for elsewhere is called off, so the new place has the whole connection
@@ -361,7 +361,7 @@ extern "C" void* stream_open(char const* hash, char const* trackers, int file, i
 extern "C" void stream_room(void* p, int64_t capacity) { auto* s = static_cast<Stream*>(p); bool woke; { std::lock_guard l(s->m); woke = s->cap <= 0 && capacity > 0; s->cap = capacity; if (woke && s->state == 1) s->settle(); } if (woke && s->ses) { lt::settings_pack p; p.set_int(lt::settings_pack::connections_limit, vault::Vault::one().lean ? 90 : 220); s->ses->apply_settings(p); } }
 extern "C" int stream_port(void* p) { return static_cast<Stream*>(p)->port; }
 extern "C" StreamStatus stream_status(void* p) {
-	auto* s = static_cast<Stream*>(p); std::lock_guard l(s->m); StreamStatus r = s->last; r.received += s->reused; r.state = s->state; r.size = s->size; { std::lock_guard k(s->store->m); r.held = s->store->held; r.peak = s->store->peak; }
+	auto* s = static_cast<Stream*>(p); std::lock_guard l(s->m); StreamStatus r = s->last; r.received += s->reused; r.state = s->state; r.size = s->size; r.giving = s->aiming->giving; { std::lock_guard k(s->store->m); r.held = s->store->held; r.peak = s->store->peak; }
 	strlcpy(r.name, s->name.c_str(), sizeof r.name); strlcpy(r.error, s->error.c_str(), sizeof r.error); return r;
 }
 extern "C" void stream_have(void* p, int64_t const* b, int n, float* out) {

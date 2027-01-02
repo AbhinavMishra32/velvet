@@ -47,17 +47,26 @@ enum Parts {
     static let trace = ProcessInfo.processInfo.environment["TEST_PART"] == "onward"
     private(set) var pure = false, house = "", aside = ""   // pure: in Dolby's own colours. house, aside: see `Signal`
     init(_ t: Title, _ e: Episode, find f: @escaping () async -> Version?) { title = t; episode = e; q.volume = 0; q.automaticallyWaitsToMinimizeStalling = false; find = Task { await f() } }
-    private var spot: Double?, length = 0.0
+    private var spot: Double?, length = 0.0, aim: ((Ahead) -> Double)?; private(set) var cut = false   // aim: says where it begins, asked as soon as the file is open. cut: it is another cut of the film
+    private let ruler = Signal()
+    /// Seconds of film that lie ready from where it stands.
+    func cushion(_ rate: Double) -> Double {
+        if let s = stream { let z = s.status.size; guard z > 0, long > 0, media != nil || link != nil else { return 0 }; ruler.marks = media?.marks ?? []; ruler.duration = long; let p = ruler.byte(at, z), end = p + s.run(p); var lo = at, hi = long; for _ in 0..<18 { let m = (lo + hi) / 2; if ruler.byte(m, z) <= end { lo = m } else { hi = m } }; return max(0, lo - at) }
+        return item?.loadedTimeRanges.map(\.timeRangeValue).first { $0.start.seconds <= at + 0.1 && $0.end.seconds > at }.map { $0.end.seconds - at } ?? 0
+    }
+    /// The same, where the place is only settled once it is known how quickly this one answers. It is given in the seconds of this copy.
+    convenience init(_ t: Title, _ e: Episode?, _ v: Version, long d: Double, thing: String, aim: @escaping (Ahead) -> Double) { self.init(t, e, v, at: 0, long: d, thing: thing); self.aim = aim }
+    private(set) var copy: Version?   // which file it is
     /// Another version of the same film, at exactly this second.
-    init(_ t: Title, _ e: Episode?, _ v: Version, at s: Double, long d: Double, thing: String) { title = t; episode = e ?? Episode(id: t.id); q.volume = 0; q.automaticallyWaitsToMinimizeStalling = false; find = Task { v }; spot = s; length = d; looked = true
+    init(_ t: Title, _ e: Episode?, _ v: Version, at s: Double, long d: Double, thing: String) { title = t; episode = e ?? Episode(id: t.id); q.volume = 0; q.automaticallyWaitsToMinimizeStalling = false; find = Task { v }; spot = s; length = d; looked = true; copy = v
         last = Last(url: v.url, hash: v.infoHash, trackers: v.trackers, file: v.fileIndex, name: RootView.name(t, e), thing: thing, type: t.type, id: e?.id ?? t.id, at: s, small: RootView.small(t, e), kin: Kin(v)) }
     /// The film ran on in the meantime: this one goes to the same second again.
     func move(to t: Double) { spot = t; last?.at = t; guard ready, !taken, let i = item, let o = eye else { return }; ready = false; let t = min(t, max(0, long - 2)); if let s = stream, long > 0 { s.jump(Int64(t / long * Double(s.status.size))) }; engine?.jump(to: t); at = t
         work = Task { @MainActor [weak self] in guard let self else { return }; let v = try? await self.picture(t, o, i); guard !Task.isCancelled, !self.taken else { return }; if let v { self.view = v }; _ = await i.seek(to: CMTime(seconds: t, preferredTimescale: 600), toleranceBefore: .zero, toleranceAfter: .zero); if self.q.status == .readyToPlay { _ = await self.q.preroll(atRate: 1) }; if !Task.isCancelled { self.ready = true } } }
     /// Where it begins: a little before the place you left it, or exactly where the other version stands.
-    private func start(_ l: Last) throws -> Double { if let spot { guard abs(long - length) < max(4, length * 0.004) else { throw Failure("") }; return min(spot, max(0, long - 2)) }; return l.at > 5 && l.at < long - 30 ? l.at - 2 : 0 }   // another cut of the film has other seconds
+    private func start(_ l: Last) throws -> Double { if let spot { guard abs(long - length) < max(4, length * 0.004) else { cut = true; throw Failure("") }; var spot = spot; if let a = aim { spot = a(self); self.spot = spot; last?.at = spot }; return min(spot, max(0, long - 2)) }; return l.at > 5 && l.at < long - 30 ? l.at - 2 : 0 }   // another cut of the film has other seconds
     /// Which file it will be. Only the sources are asked, nothing of the film is fetched.
-    @discardableResult func look() async -> Bool { let v = await find.value; if !looked { looked = true; if let v { last = Last(url: v.url, hash: v.infoHash, trackers: v.trackers, file: v.fileIndex, name: RootView.name(title, episode), thing: "episode", type: title.type, id: episode.id, at: Diary.shared.place(episode.id) ?? 0, small: RootView.small(title, episode), kin: Kin(v)) } else { failed = "No version of this episode was found." } }; return last != nil }
+    @discardableResult func look() async -> Bool { let v = await find.value; if !looked { looked = true; copy = v; if let v { last = Last(url: v.url, hash: v.infoHash, trackers: v.trackers, file: v.fileIndex, name: RootView.name(title, episode), thing: "episode", type: title.type, id: episode.id, at: Diary.shared.place(episode.id) ?? 0, small: RootView.small(title, episode), kin: Kin(v)) } else { failed = "No version of this episode was found." } }; return last != nil }
     func load() { guard !loading, failed == nil, !taken else { return }; loading = true
         work = Task { @MainActor [weak self] in do { try await self?.prepare() } catch is CancellationError {} catch { if let self, !self.taken, !Task.isCancelled { self.failed = "This episode couldn't be loaded." } }; if let self, Self.trace { print(String(format: "ahead: E%d ", self.episode.index) + (self.ready ? "ready" : self.failed ?? "let go") + String(format: " after %.2f s, from %.2f, %d MB", -self.asked.timeIntervalSinceNow, self.at, (self.engine?.bufferedBytes ?? 0) >> 20)) } } }
     private func prepare() async throws {

@@ -216,15 +216,15 @@ enum Trailers {
 
 /// A film's picture, with its trailer in the same place.
 struct Pane<V: View>: View {
-    @ObservedObject var p = Preview.shared; @ObservedObject private var lens = Pull.shared; let id: String, size: CGSize; var front = false, seen: CGSize? = nil, pic: CGImage? = nil, box: CGSize? = nil; @ViewBuilder let art: V   // front: a film's page, which lies over Home. seen: how much of it is to be seen while it opens. pic, box: the artwork and the place it fills, for the lens
+    @ObservedObject var p = Preview.shared; @ObservedObject private var lens = Pull.shared; @Environment(\.photo) private var photo; let id: String, size: CGSize; var front = false, seen: CGSize? = nil, pic: CGImage? = nil, box: CGSize? = nil; @ViewBuilder let art: V   // front: a film's page, which lies over Home. seen: how much of it is to be seen while it opens. pic, box: the artwork and the place it fills, for the lens
     var body: some View {
         let mine = p.id == id, z = seen ?? size, f = p.fit(z)
         ZStack { art
-            if mine, p.shown { ZStack { Color.black
+            if mine, p.shown, !photo || p.still != nil { ZStack { Color.black
                 Group { if let s = p.still { Image(decorative: s, scale: 1).resizable().scaledToFill() } else { Clip(player: p.player, front: front) } }.frame(width: p.video.width, height: p.video.height).scaleEffect(f.scale).offset(y: f.shift) }.frame(width: size.width, height: size.height).clipped().transition(.identity) }
-            if mine || lens.id == id { let w = f.whole * p.shape; Glasses(id: id, front: front, art: pic, box: box ?? size, film: CGRect(x: (size.width - w) / 2, y: (size.height - f.whole) / 2 + f.shift, width: w, height: f.whole), bars: Float((1 - 1 / max(1, p.crop)) / 2)).frame(width: size.width, height: size.height) }
-            if mine, p.shown { ZStack {
-                Spill(id: id, art: nil, pane: CGSize(width: size.width, height: z.height), foot: f.foot, light: false, kind: .under, fit: f).frame(width: size.width, height: Spill.all).offset(y: (size.height - z.height) / 2 + f.foot - Spill.rise).frame(width: size.width, height: size.height, alignment: .top).opacity(f.foot < z.height - 1 && !p.wide && (lens.id != id || lens.light) ? 1 : 0)
+            if mine || lens.id == id, !photo { let w = f.whole * p.shape; Glasses(id: id, front: front, art: pic, box: box ?? size, film: CGRect(x: (size.width - w) / 2, y: (size.height - f.whole) / 2 + f.shift, width: w, height: f.whole), bars: Float((1 - 1 / max(1, p.crop)) / 2)).frame(width: size.width, height: size.height) }
+            if mine, p.shown, !photo || p.still != nil { ZStack {
+                Foot(id: id, art: nil, pane: CGSize(width: size.width, height: z.height), foot: f.foot, light: false, kind: .under, fit: f).frame(width: size.width, height: Spill.all).offset(y: (size.height - z.height) / 2 + f.foot - Spill.rise).frame(width: size.width, height: size.height, alignment: .top).opacity(f.foot < z.height - 1 && !p.wide && (lens.id != id || lens.light) ? 1 : 0)
             }.frame(width: size.width, height: size.height).clipped().transition(.identity) }
         }.frame(width: size.width, height: size.height).blur(radius: mine && p.soft ? 34 : 0, opaque: true).clipped()
     }

@@ -8,6 +8,17 @@ import SwiftUI
     @Published var aside = ""             // why it isn't that service, though you have one
     @Published var saved: Int64 = 0       // of a film from a server: what came over the line so far
     private var count: (Int64, Date)?
+    @Published private(set) var file = ""     // the name of the file that plays
+    @Published private(set) var tags: [String] = []; private(set) var make = Make.plain, size = ""   // what its name says about it
+    /// The version that was chosen.
+    func note(_ v: Version) { file = v.file == "Untitled" ? "" : v.file; tags = v.labels; make = v.make; size = v.size }
+    /// Only a name is known, or the real one turns up. `sure`: it is the file's own. Should that admit to a cinema recording, it is believed over whatever was promised.
+    func note(name n: String, sure: Bool = false) {
+        guard !n.isEmpty, sure || file.isEmpty, n != file else { return }; guard let v = Version(Raw(title: n, infoHash: "-"), source: "", order: 0) else { return }
+        if tags.isEmpty || v.make.poor { tags = v.labels; make = v.make } else if make == .plain { make = v.make }; file = n
+    }
+    /// The file an address leads to, if it says so.
+    static func name(_ u: String) -> String { let n = (URL(string: u) ?? URL(fileURLWithPath: u)).lastPathComponent, e = (n as NSString).pathExtension.lowercased(); return ["mkv", "mp4", "m4v", "avi", "mov", "ts", "m2ts", "webm"].contains(e) ? n : "" }
     @Published var speed: Int64 = 0
     @Published var history = [Double](repeating: 0, count: 14)
     @Published var track: [Float] = []    // how much of the film is in memory, start to end
@@ -59,7 +70,8 @@ import SwiftUI
     var reel: Reel?, aspect = 16.0 / 9
     var marks: [(Double, Int)] = [], duration = 0.0; weak var stream: Torrent?; private var late = 0
     static let span = 120.0; nonisolated static let count = 40
-    func reset() { house = ""; aside = ""; saved = 0; count = nil; peers = 0; speed = 0; history = .init(repeating: 0, count: 14); track = []; cells = []; next = []; aim = nil; waiting = false; dry = false; lamp = false; gliding = false; recall = false; start = false; back = false; landed = false; turned = 0; focus = 0; old = nil; fill = 0; held = 0; marks = []; duration = 0; stream = nil; late = 0; reel?.stop(); reel = nil; still = nil; seen = []; travelling = false; blink = false; relay?.stop(); relay = nil; joined = false; left = nil; ahead = nil; near = false; slow = false; untap() }
+    func forget() { file = ""; tags = []; make = .plain; size = "" }
+    func reset() { forget(); house = ""; aside = ""; saved = 0; count = nil; peers = 0; speed = 0; history = .init(repeating: 0, count: 14); track = []; cells = []; next = []; aim = nil; waiting = false; dry = false; lamp = false; gliding = false; recall = false; start = false; back = false; landed = false; turned = 0; focus = 0; old = nil; fill = 0; held = 0; marks = []; duration = 0; stream = nil; late = 0; reel?.stop(); reel = nil; still = nil; seen = []; travelling = false; blink = false; relay?.stop(); relay = nil; joined = false; left = nil; ahead = nil; near = false; slow = false; untap() }
     /// Where a moment sits in the file. MKV seek points give exact positions; other files use an even spread.
     func byte(_ t: Double, _ size: Int64) -> Int64 {
         let t = min(max(t, 0), duration); guard duration > 0 else { return 0 }
@@ -160,7 +172,8 @@ struct Pulse: View {
 /// What the network is doing, opened from its button. The wave is the last seven seconds.
 struct NetPanel: View {
     @ObservedObject var net: Signal
-    static func high(_ n: Signal) -> CGFloat { n.house.isEmpty ? n.aside.isEmpty ? 218 : n.aside.count > 44 ? 250 : 236 : 186 }
+    static func high(_ n: Signal) -> CGFloat { (n.file.isEmpty ? 0 : 62) + plain(n) }
+    private static func plain(_ n: Signal) -> CGFloat { n.house.isEmpty ? n.aside.isEmpty ? 218 : n.aside.count > 44 ? 250 : 236 : 186 }
     var body: some View {
         let top = max(net.history.max() ?? 1, 200_000)
         VStack(alignment: .leading, spacing: 0) {
@@ -168,6 +181,7 @@ struct NetPanel: View {
             if !net.aside.isEmpty { Text(net.aside).font(.system(size: 12)).foregroundStyle(.white.opacity(0.65)).fixedSize(horizontal: false, vertical: true).padding(.bottom, 12) }
             HStack(alignment: .bottom, spacing: 6) { ForEach(net.history.indices, id: \.self) { i in Capsule().fill(.white.opacity(0.35 + 0.6 * Double(i) / 13)).frame(maxWidth: .infinity).frame(height: 4 + 32 * net.history[i] / top) } }.frame(height: 36, alignment: .bottom).animation(Motion.small, value: net.history).padding(.bottom, 12)
             line("Speed", !net.house.isEmpty && net.speed < 1000 ? "Loaded ahead" : net.rate); if net.house.isEmpty { line("Peers", "\(net.peers)"); line("In memory", ByteCountFormatter.string(fromByteCount: net.held, countStyle: .memory)) } else { line("Received", net.saved < 1000 ? "Already on This Mac" : ByteCountFormatter.string(fromByteCount: net.saved, countStyle: .file)) }
+            if !net.file.isEmpty { Rectangle().fill(.white.opacity(0.12)).frame(height: 1).padding(.top, 8); FileName(name: net.file, size: 12).lineLimit(2).truncationMode(.middle).frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).padding(.top, 10) }
         }.padding(20).frame(maxHeight: .infinity, alignment: .top).accessibilityElement(children: .combine)
     }
     func line(_ a: String, _ b: String) -> some View { HStack { Text(a); Spacer(); Text(b).monospacedDigit().foregroundStyle(.white.opacity(0.75)) }.font(.system(size: 14, weight: .medium)).frame(height: 32) }

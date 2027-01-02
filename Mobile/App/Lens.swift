@@ -9,7 +9,7 @@ import CoreImage
     let sheet = Sheet(); private let lamp = Lamp(like: .shared); private var link: CADisplayLink?
     /// One side of the change: its picture, the film's own frames if it runs, and its shape.
     private struct Side { var view: Vista?, out: AVPlayerItemVideoOutput?, shape = CGSize(width: 16, height: 9), film = false, shown = false, cut: CGFloat = 1 }
-    private var a = Side(), b = Side(), ring = Coil(), goal = Coil(), fall: Float?, lead: Float = 0, come: Float = 0, held = false, returning = false, jump = false, born = Date(), at = Date(), flying = 0, ahead = [Lookout(), Lookout()], sounds = false, began: (() -> Void)?
+    private var a = Side(), b = Side(), ring = Coil(), goal = Coil(), fall: Float?, puller = Sky.Hand(), come: Float = 0, held = false, returning = false, jump = false, born = Date(), at = Date(), flying = 0, ahead = [Lookout(), Lookout()], sounds = false, began: (() -> Void)?
     /// Whether the film fills the screen, as the player shows it.
     var fill = false
     /// The part of the glass that is the screen, where the glass is larger.
@@ -36,7 +36,7 @@ import CoreImage
     /// The picture starts to leave focus, after a jump, and comes to rest on what is nearest. While a film loads for the first time it stays sharp until the film is there.
     func leave(_ v: Vista, out: AVPlayerItemVideoOutput?, shape: CGSize, film: Bool, wide w: Bool, jump j: Bool, sounds s: Bool, cut: CGFloat = 1) -> Bool {
         guard !Motion.calm, lamp.borrow() else { return false }; if on { end() } else { Lamp.weigh() }; spent = []
-        a = Side(view: v, out: out, shape: shape, film: film, cut: cut); b = Side(); ahead.forEach { $0.clear() }; ring = Coil(); goal = Coil(); fall = nil; lead = 0; come = 0; held = true; returning = false; jump = j; sounds = s; born = Date(); at = born; began = nil
+        a = Side(view: v, out: out, shape: shape, film: film, cut: cut); b = Side(); ahead.forEach { $0.clear() }; ring = Coil(); goal = Coil(); fall = nil; puller = Sky.Hand(); come = 0; held = true; returning = false; jump = j; sounds = s; born = Date(); at = born; began = nil
         sheet.metal.wantsExtendedDynamicRangeContent = true; sheet.metal.preferredDynamicRange = .high; light(w); room = Coil(); most = 0; ran = 0; turn = 0; last = 0; sway = Self.side(); let l = CADisplayLink(target: self, selector: #selector(tick)); l.preferredFrameRateRange = CAFrameRateRange(minimum: 30, maximum: 60, preferred: 60); l.add(to: .main, forMode: .common); link = l; on = true; return true
     }
     /// A film in HDR is told to the screen as one, as Apple's own player does it: what is brighter than this screen can show is rolled off and never cut off.
@@ -49,12 +49,10 @@ import CoreImage
     func end() { guard on else { return }; if spent.count > 20 { let s = spent.sorted(); Lamp.cost = s[s.count * 9 / 10]; if Bench.e["LENS"] != nil { print(String(format: "LENS rich %@ frames %d, middle %.1f ms, nine of ten under %.1f ms, longest %.1f, sheet %.0f", Lamp.rich ? "yes" : "no", s.count, s[s.count / 2] * 1000, Lamp.cost * 1000, s.last! * 1000, sheet.metal.drawableSize.width)) } }; link?.invalidate(); link = nil; sheet.metal.isHidden = true; if Bench.e["LENS"] != nil { print("LENS pictures with their own distances: " + ahead.map { $0.told }.joined(separator: ", ")) }; ahead = [Lookout(), Lookout()]; a = Side(); b = Side(); lamp.rest(); on = false; if sounds { Swell.shared.end() }; let f = began; began = nil; f?() }
 
     private func step(_ dt: Float) {
-        let stop = a.view?.scale?.face.map { Sky.ring(min(0.965, max(0.5, $0 + 0.02))) } ?? Sky.rest, t = Float(-born.timeIntervalSinceNow)
         if b.view != nil, !held { if heavy || come > 0 { if come == 0 { let f = began; began = nil; f?() }; come = min(1, come + dt / 0.7) }; if come > 0.5 { returning = true } }
         if returning { let f = fall ?? goal.x, q = min(1, max(0, (f - 0.40) / 0.35)); fall = max(0, f - dt * (1.3 * q + (1 - q) * 1.05 * max(0.11, f))); goal.ease(fall!, 0.22, dt); ring.ease(goal.x, 0.5, dt) }   // it lands on its mark, as a focus puller does
         else if held, !jump { goal.ease(0, 0.3, dt); ring.ease(goal.x, 0.3, dt) }   // it waits in focus: the blur belongs to the change, not to the waiting
-        else if held { lead = min(stop, lead + dt * (jump ? 0.55 : 0.34)); goal.ease(lead < stop ? lead : stop + 0.010 * sin(1.1 * t) + 0.005 * sin(2.3 * t), 0.22, dt); ring.ease(goal.x, 0.42, dt) }
-        else { goal.ease(1, jump ? 0.55 : 0.34, dt); ring.ease(goal.x, jump ? 0.8 : 0.5, dt) }
+        else { goal.ease(puller.pull(dt, Sky.stops(a.view?.scale), slow: jump ? 0.7 : 0.5, hold: 0.1, ready: !held, drop: jump ? 0.9 : 0.7, end: 1), 0.14, dt); ring.ease(goal.x, 0.20, dt) }   // the same hand as on the Mac
     }
     private func place(_ s: Side, _ box: CGSize, _ k: CGFloat) -> SIMD4<Float> { let q = view ?? box, x = q.width / s.shape.width, y = q.height / s.shape.height, m = (!s.film || fill ? max(x, y) : min(x, y)) * s.cut, w = s.shape.width * m, h = s.shape.height * m; return SIMD4(Float((box.width - w) / 2 * k), Float((box.height - h) / 2 * k), Float(w * k), Float(h * k)) }
     @objc private func tick() {

@@ -67,7 +67,8 @@ final class Engine {
         while true { let d = h.availableData; if d.isEmpty { if !buf.isEmpty { onText?(Cue.read(String(decoding: buf, as: UTF8.self)), i) }; return }; buf += d
             if let r = buf.range(of: gap, options: .backwards) { onText?(Cue.read(String(decoding: buf[..<r.upperBound], as: UTF8.self)), i); buf = Data(buf[r.upperBound...]) } } }
     /// Never waits long: the queue may be busy handing film to the player, and leaving a film or quitting must not hang on that.
-    func stop() { let done = DispatchSemaphore(value: 0); q.async(qos: .userInitiated, flags: .enforceQoS) { [self] in closed = true; disc?.close(); fetching.values.forEach { $0.terminate() }; fetching = [:]; side.forEach { $0.terminate() }; running.values.forEach { $0.terminate() }; running = [:]; cache = [:]; listener?.cancel(); let w = taps.values.flatMap { $0 }; taps = [:]; growing = [:]; w.forEach { $0(.fail) }; try? FileManager.default.removeItem(at: tmp); done.signal() }; _ = done.wait(timeout: .now() + 0.25) }
+    /// `wait`: only where the app itself is about to end, or the temporary files would stay behind. Anywhere else the window would stand still for it.
+    func stop(wait: Bool = false) { let done = DispatchSemaphore(value: 0); q.async(qos: .userInitiated, flags: .enforceQoS) { [self] in closed = true; disc?.close(); fetching.values.forEach { $0.terminate() }; fetching = [:]; side.forEach { $0.terminate() }; running.values.forEach { $0.terminate() }; running = [:]; cache = [:]; listener?.cancel(); let w = taps.values.flatMap { $0 }; taps = [:]; growing = [:]; w.forEach { $0(.fail) }; try? FileManager.default.removeItem(at: tmp); done.signal() }; if wait { _ = done.wait(timeout: .now() + 0.25) } }
 
     // MARK: pieces (all on q)
     private func segment(_ n: Int, _ tap: @escaping (Bit) -> Void) {
@@ -113,7 +114,7 @@ final class Engine {
         if media.videoCodec == "hevc" { a += ["-tag:v", media.dolbyVision == 5 ? "dvh1" : "hvc1"] }
         let times = c[(n + 1)..<max(end, n + 1)].map { String(format: "%.3f", $0 - c[n] - 0.02) }.joined(separator: ",")
         a += ["-avoid_negative_ts", "disabled", "-f", "segment", "-segment_times", times.isEmpty ? "999999" : times, "-segment_format", "mp4",
-              "-segment_format_options", "movflags=+frag_keyframe+delay_moov+default_base_moof+frag_discont:frag_duration=400000" + (media.dolby ? ":strict=unofficial" : ""), "-segment_list", "pipe:1", "-segment_list_type", "flat", dir.path + "/%d.mp4"]
+              "-segment_format_options", "movflags=+frag_keyframe+delay_moov+default_base_moof+frag_discont+negative_cts_offsets:frag_duration=400000" + (media.dolby ? ":strict=unofficial" : ""), "-segment_list", "pipe:1", "-segment_list_type", "flat", dir.path + "/%d.mp4"]   // every picture carries its own true time. Otherwise each piece has a correction in its beginning, the player only knows that of the first, and the picture runs up to an eighth of a second behind the sound
         let text = textIndex, lines = dir.path + "/lines.srt"
         if let text { mkfifo(lines, 0o600); if end < c.count { a += ["-to", String(format: "%.3f", c[end])] }; a += ["-map", "0:\(text)", "-c:s", "srt", "-flush_packets", "1", "-f", "srt", lines]; read.formUnion(n..<end) }
         let heard2 = dir.path + "/sound.mp4"; if disc != nil { mkfifo(heard2, 0o600); a += beside(end) + [heard2] }

@@ -1,3 +1,4 @@
+import UserNotifications
 import SwiftUI
 import Combine
 import CoreImage.CIFilterBuiltins
@@ -88,7 +89,7 @@ extension Browser {
     }
     @MainActor private func ask() {
         asking?.cancel(); asking = Task { @MainActor [weak self] in
-            while !Task.isCancelled { guard let self else { return }; let l = await Premiere.look(Diary.shared.visits, coming); guard !Task.isCancelled else { return }; Task.detached(priority: .utility) { Premiere.keep(l) }; await take(l)
+            while !Task.isCancelled { guard let self else { return }; let l = await Premiere.look(Diary.shared.visits, coming); guard !Task.isCancelled else { return }; Task.detached(priority: .utility) { Premiere.keep(l) }; Herald.shared.expect(l); await take(l)
                 let next = l.map(\.out).filter { $0 > Date() }.min()?.timeIntervalSinceNow ?? .infinity; try? await Task.sleep(for: .seconds(min(max(60, next + 5), 3 * 3600))) } }
     }
     /// Puts the news at the top. While you are looking at another film there, it comes right after that one, and if nothing else is going on Home turns to it.
@@ -99,5 +100,16 @@ extension Browser {
         var m = marquee.filter { t in !gone.contains(t.id) && !come.contains { $0.id == t.id } }; let at = m.firstIndex { $0.id == now?.id }; m.insert(contentsOf: come.map(\.title), at: arrived ? at.map { $0 + 1 } ?? 0 : 0)
         news = Dictionary(new.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a }); act = arrived ? at ?? 0 : 0; marquee = m; if arrived { look() }; guard ready else { return }
         Task { @MainActor in if arrived, at != nil { try? await Task.sleep(for: .milliseconds(700)); if high, open == nil, place == .home, !searching, !Perch.shared.up { turn(by: 1) } }; await Premiere.Act.shared.play(self) }
+    }
+}
+
+extension Herald {
+    /// The next episodes of what you watch, told the minute they are out, also when Velvet is closed. Permission is only asked for right after an episode whose next one isn't out yet, when the reason is plain.
+    @MainActor func expect(_ l: [Premiere]) {
+        guard ProcessInfo.processInfo.environment["SNAPSHOTS"] == nil, Bundle.main.bundleIdentifier != nil else { return }; let on = UserDefaults.standard.object(forKey: "alerts") as? Bool ?? true, soon = on ? l.filter { $0.out > Date() && $0.out.timeIntervalSinceNow < 90 * 86400 } : [], just = soon.contains { -$0.seen.timeIntervalSinceNow < 300 }
+        let all = soon.map { p in let c = UNMutableNotificationContent(); c.title = p.show.name; c.body = p.first ? "Season \(p.episode.season ?? 1) begins now" : p.final ? "The season finale is out" : "\(p.episode.label) is out"; c.sound = .default; c.userInfo = ["show": p.show.id]
+            return UNNotificationRequest(identifier: "episode/" + p.episode.id, content: c, trigger: UNTimeIntervalNotificationTrigger(timeInterval: max(60, p.out.timeIntervalSinceNow), repeats: false)) }
+        nonisolated(unsafe) let some = all; Task { let n = UNUserNotificationCenter.current(), ids = Set(some.map(\.identifier)); n.removePendingNotificationRequests(withIdentifiers: await n.pendingNotificationRequests().map(\.identifier).filter { $0.hasPrefix("episode/") && !ids.contains($0) })
+            guard !some.isEmpty else { return }; if await n.notificationSettings().authorizationStatus == .notDetermined { guard just, (try? await n.requestAuthorization(options: [.alert, .sound])) == true else { return } }; for r in some { try? await n.add(r) } }
     }
 }

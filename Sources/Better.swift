@@ -5,20 +5,20 @@ import SwiftUI
     @Published private(set) var offer: Version?          // proven: it stands ready at this second
     @Published private(set) var others: [Version] = []
     @Published var open = false { didSet { if open { stay = Date() } } }   // the list of all of them
-    private(set) var ready: Ahead?; private weak var player: PlayerModel?; private var title: Title?, episode: Episode?, find: (() async -> [Version])?, taken: ((Last, Version) -> Void)?, work: Task<Void, Never>?, bad = Set<String>(), all: [Version] = [], stay = Date.distantPast
+    private(set) var ready: Ahead?; private weak var player: PlayerModel?; let hand = Turnover(); private(set) var title: Title?, episode: Episode?; private var find: (() async -> [Version])?, taken: ((Last, Version) -> Void)?, work: Task<Void, Never>?, bad = Set<String>(), all: [Version] = [], stay = Date.distantPast
     private static let trace = ProcessInfo.processInfo.environment["TEST_PULSE"] == "better"
     var shows: Bool { offer != nil }
 
     func know(_ t: Title, _ e: Episode?, _ p: PlayerModel, find f: @escaping () async -> [Version], taken g: @escaping (Last, Version) -> Void) {
         if title?.id != t.id || episode?.id != e?.id { bad = []; all = [] }; clear(); title = t; episode = e; player = p; find = f; taken = g
         work = Task { @MainActor [weak self, weak p] in var stood = 0.0, stops = 0, was = false, calm = 0.0
-            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(250)); guard let self, let p, !Task.isCancelled else { return }; let c = p.cushion, on = c.on && !c.full
+            while !Task.isCancelled { try? await Task.sleep(for: .milliseconds(250)); guard let self, let p, !Task.isCancelled else { return }; if self.hand.goal != nil { stood = 0; continue }; let c = p.cushion, on = c.on && !c.full
                 if on, !was { stops += 1 }; was = on; if on { stood += 0.25; calm = 0; self.stay = Date() } else if p.playing, p.player.timeControlStatus == .playing { calm += 0.25; if calm > 90 { stops = 0; stood = 0 } }
                 if self.offer != nil || self.ready != nil { if !on, !self.open, p.crossing == nil, -self.stay.timeIntervalSinceNow > 7 { self.rest() }; continue }   // the film runs well again: the offer goes, and gives the line back
                 guard on, p.crossing == nil, stood >= (stops > 1 ? 1 : 3) else { continue }; await self.look(p); if self.offer == nil { stood = -12 } }   // nothing better now: it looks again later
         }
     }
-    func clear() { work?.cancel(); work = nil; rest(); player = nil }
+    func clear() { hand.cancel(); hand.quiet(); work?.cancel(); work = nil; rest(); player = nil }
     private func rest() { ready?.drop(); ready = nil; if offer != nil { withAnimation(Motion.travel) { offer = nil; open = false } } else if open { open = false } }
 
     private static func key(_ v: Version) -> String { v.infoHash.map { "\($0)/\(v.fileIndex ?? -1)" } ?? v.url ?? "" }
@@ -36,10 +36,20 @@ import SwiftUI
         var line: Double?; if let x, x.peers >= 25, x.speed > 50_000, let v = all.first(where: { Self.key($0) == now }), Double(x.speed) < Self.rate(v, long) { line = Double(x.speed) }   // many share it and it is still slow: then it is the line
         let l = Self.rank(all.filter { $0.blocked == nil && Self.key($0) != now && !bad.contains(Self.key($0)) }, long: long, line: line); if Self.trace { print("BETTER \(all.count) versions, worth trying:", l.prefix(4).map { $0.labels.joined(separator: " ") }) }
         for v in l.prefix(3) { let a = make(v, spot, p); ready = a; a.load(); let from = Date(); var moved = Date.distantPast
-            while !Task.isCancelled, a.failed == nil, -from.timeIntervalSinceNow < 18 { if a.ready, proven(a, p) { if abs(p.place - a.at) > 1.5, -moved.timeIntervalSinceNow > 4 { moved = Date(); a.move(to: p.place) } else { break } }; try? await Task.sleep(for: .milliseconds(150)); if p.crossing != nil { return } }
-            guard !Task.isCancelled, p.visible, ready === a else { return }
+            while !Task.isCancelled, a.failed == nil, hand.goal == nil, -from.timeIntervalSinceNow < 18 { if a.ready, proven(a, p) { if abs(p.place - a.at) > 1.5, -moved.timeIntervalSinceNow > 4 { moved = Date(); a.move(to: p.place) } else { break } }; try? await Task.sleep(for: .milliseconds(150)); if p.crossing != nil { return } }
+            guard !Task.isCancelled, hand.goal == nil, p.visible, ready === a else { return }
             if a.ready, a.failed == nil, proven(a, p) { stay = Date(); others = Array(l.filter { $0.id != v.id }.reduce(into: [Version]()) { o, x in if !o.contains(where: { $0.labels == x.labels }), x.labels != v.labels { o.append(x) } }.prefix(4)); withAnimation(Motion.travel) { offer = v }; if Self.trace { print(String(format: "BETTER ready after %.1f s: ", -from.timeIntervalSinceNow) + v.labels.joined(separator: " ")) }; return }
             if Self.trace { print("BETTER not good enough:", v.labels.joined(separator: " "), a.failed ?? "too slow") }; bad.insert(Self.key(v)); a.drop(); ready = nil }
+    }
+    /// Every version there is, the best first. Asked when somebody wants to see them; the answers are kept for a while anyway.
+    func list() async -> [Version] { if all.isEmpty, let f = find { all = await f() }; return all.filter { $0.blocked == nil && !$0.missed }.sorted { $0.score > $1.score } }
+    func plays(_ v: Version) -> Bool { Self.key(v) == key(player?.last) }
+    /// Chosen by hand: it gets ready for where the film will be by then, see `Turnover`. Chosen again, it is called off.
+    func turn(to v: Version) {
+        guard let p = player, let t = title, p.ready, p.crossing == nil else { return }; if let g = hand.goal { hand.cancel(); if Self.key(g) == Self.key(v) { return } }; if plays(v) { return }; rest()
+        let e = episode, long = p.duration, thing = p.thing, done = taken, sub = p.texts.first { $0.id == p.text } ?? p.found.first { $0.id == p.text }, shift = p.captions.shift
+        hand.begin(v, p, make: { Ahead(t, e, v, long: long, thing: thing, aim: $0) }) { [weak p] a in guard let p else { return }; let lag = (a.at - p.left0); p.thing = thing; if let l = a.last { done?(l, v) }
+            if let s = sub, s.link != nil { p.read(s, remember: false); p.captions.shift = shift + (abs(lag) > 0.1 ? lag : 0) } }   // subtitles from elsewhere stay, in step with this copy
     }
     private func make(_ v: Version, _ spot: Double, _ p: PlayerModel) -> Ahead { Ahead(title!, episode, v, at: spot, long: p.duration, thing: p.thing) }
     /// The next seconds of it are really here, not only its first picture.
@@ -48,7 +58,7 @@ import SwiftUI
     }
     /// Return, or a press: into the one that stands ready, or into any other.
     func accept(_ v: Version? = nil) {
-        guard let p = player, let o = offer, p.crossing == nil else { return }; let v = v ?? o, a: Ahead; if v.id == o.id, let r = ready { a = r; if abs(p.place - r.at) > 0.7 { r.move(to: p.place) } } else { ready?.drop(); a = make(v, p.place, p) }
+        guard let p = player, let o = offer, p.crossing == nil else { return }; hand.cancel(); let v = v ?? o, a: Ahead; if v.id == o.id, let r = ready { a = r; if abs(p.place - r.at) > 0.7 { r.move(to: p.place) } } else { ready?.drop(); a = make(v, p.place, p) }
         ready = nil; withAnimation(Motion.travel) { offer = nil; open = false }; a.load(); let old = key(p.last), done = taken, thing = p.thing
         p.cross(a, taken: { [weak self] in p.thing = thing; self?.bad.insert(old); if let l = a.last { done?(l, v) } }, back: { why in a.drop(); if why != nil { p.onward.say("That version can't be played right now.") } })
     }

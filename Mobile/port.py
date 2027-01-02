@@ -48,7 +48,7 @@ plan = {
     "Page.swift": ["struct Facts:", "extension CGImage {"],
     "Sources.swift": ["struct Source:", "struct Raw:", "struct Version:", "struct Kin:", "struct Episode:", "final class Finder:", "private extension String {"],
     "Episodes.swift": ["final class Guide:", "extension Episode {", "enum Seasons {"],
-    "Library.swift": None, "Debrid.swift": None, "Tmdb.swift": None, "Asker.swift": None,   # services of your own: where films come from, and what is known about them
+    "Library.swift": None, "Debrid.swift": None, "Tmdb.swift": None, "Asker.swift": None, "Make.swift": None,   # services of your own: where films come from, and what is known about them
     "Diary.swift": ["struct Visit:", "extension Last {", "final class Diary:"],
     "Player.swift": ["struct Last:", "struct DoubleD:", "final class Torrent:"], "Tracks.swift": ["struct Track:", "struct Cue:", "final class Captions:"], "Media.swift": None, "Engine.swift": None, "Kept.swift": None,
     "Light.swift": None, "Depth.swift": None, "Dolby.swift": None, "Dawn.swift": ["struct Coil", "final class Sky {"], "Swell.swift": None, "Tape.swift": ["final class Ear {", "final class Voice {"],
@@ -65,7 +65,7 @@ swaps = [
     ("FileManager.default.homeDirectoryForCurrentUser", "URL(fileURLWithPath: NSHomeDirectory())"),
     ("(Browser.shared?.coming.first { $0.id == t.id }?.show ?? t, e)", "(t, e)"), ("Premiere.forget(); ", ""),
     ("Not supported on this Mac", "Not supported yet"), ("Application Support/AtmosCinema", "Application Support/VelvetMobile"), ("AtmosCinema/pictures", "VelvetMobile/pictures"),   # never the Mac app's own history and sources
-    ("macOS 27.0, *", "iOS 27.0, *"), ("AnyShapeStyle(Paper.ink)", "AnyShapeStyle(.white)"),
+    ("AnyShapeStyle(Paper.ink)", "AnyShapeStyle(.white)"),
     ("r.timeoutInterval = 60;", "r.timeoutInterval = 900;"),   # a torrent may still be looking for people; who gives up is decided in the player, by whether anything arrives
     # a phone holds fewer pictures than a Mac, and lets go of them when a film starts
     ("init() { cache.totalCostLimit = 96 << 20 }", "func empty() { cache.removeAllObjects() }\n    init() { cache.totalCostLimit = Lean.old ? 96 << 20 : Lean.pictures }\n    func slim(_ on: Bool) { cache.totalCostLimit = on ? 40 << 20 : Lean.pictures }"), ("diskCapacity: 400 << 20", "diskCapacity: 120 << 20"), ("up to 400 MB", "up to 120 MB"),
@@ -90,9 +90,9 @@ for f, parts in plan.items():
         dim = " - 0.42 * b.glow * (1.0 - s);"   # the lamp only ever adds light: the picture keeps its exposure through every change
         if dim not in body: sys.exit("port: the lamp's dimming moved in Light.swift")
         body = body.replace(dim, ";")
-        for a, b in [("static let wide = 2560", RICH), ("min(1920, Int(e.width))", "min(Self.rich ? 1920 : 1440, Int(e.width))"), ("W = min(1600, t.width)", "W = min(Self.rich ? 1920 : 1280, t.width)"), ("min(1920, t.width)", "min(Self.rich ? 2560 : 1440, t.width)"),
-                     ("let w = b.focus > 3.2 ? 640 : 1024,", "let w = Self.rich ? (b.focus > 3.2 ? 1024 : 1536) : b.focus > 3.2 ? 640 : 1024,"), ('size = w == 1024 ? "" : "s"', 'size = b.focus > 3.2 ? "s" : ""'),
-                     ("W > 800.0 ? 104.0 : 64.0", "W > 1200.0 ? 176.0 : W > 800.0 ? 104.0 : 64.0"), ("film.get_width() > 800 ? 0.150 : 0.185", "film.get_width() > 1200 ? 0.115 : film.get_width() > 800 ? 0.150 : 0.185")]:
+        for a, b in [("static let wide = 2560", RICH), ("min(1920, Int(e.width))", "min(Self.rich ? 1920 : 1440, Int(e.width))"), ("min(1920, t.width)", "min(Self.rich ? 2560 : 1440, t.width)"),
+                     ("let w = b.focus > 3.2 ? 640 : 1280,", "let w = Self.rich ? (b.focus > 3.2 ? 1024 : 1536) : b.focus > 3.2 ? 640 : 1024,"), ('size = w == 1280 ? "" : "s"', 'size = b.focus > 3.2 ? "s" : ""'),
+                     ("W > 800.0 ? 72.0 : 56.0", "W > 1200.0 ? 176.0 : W > 800.0 ? 72.0 : 56.0"), ("film.get_width() > 800 ? 0.150 : 0.185", "film.get_width() > 1200 ? 0.115 : film.get_width() > 800 ? 0.150 : 0.185")]:
             if a not in body: sys.exit(f"port: Light.swift no longer has '{a}'")
             body = body.replace(a, b)
     for a, b in swaps:

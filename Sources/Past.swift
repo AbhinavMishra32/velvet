@@ -63,7 +63,7 @@ struct Past: View {
                 if e.nights.count > 1 { Skyline(e: e, wide: wide * 0.45).frame(width: wide, alignment: .trailing).offset(x: side + Page.side, y: 58) }
             } else { VStack(alignment: .leading, spacing: 6) { Text("Your evenings will be here").font(.system(size: 28, weight: .bold)); Text("Everything you play is kept with the exact moment you left it.").font(.system(size: 15)).foregroundStyle(Paper.soft) }.foregroundStyle(Paper.ink).modifier(Daylight()).offset(x: side + Page.side, y: size.height * 0.42) }
         }.frame(width: size.width, height: size.height).clipped()
-            .onAppear { e.fill(d.visits); e.fresh(); e.go = open }.onChange(of: d.visits.map(\.ended)) { e.fill(d.visits) }
+            .onAppear { e.fill(d.visits.filter { $0.told != true }); e.fresh(); e.go = open }.onChange(of: d.visits.map(\.ended)) { e.fill(d.visits.filter { $0.told != true }) }
             .onChange(of: now?.id, initial: true) { a, b in f.look(now.map { [$0.v.title.background, Diary.scene($0.v)] } ?? [], px: 1920, after: a == b ? 0 : 110) }.onChange(of: f.shot?.key, initial: true) { e.shine(f.shot) }
     }
     private func open(_ s: Seen) { s.v.done ? play(s.v, 0) : play(s.v, s.v.at) }

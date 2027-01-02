@@ -6,7 +6,8 @@ import ScreenCaptureKit
 
 /// The whole app is one window. The player is a layer over the current scene, never a new window.
 struct RootView: View {
-    @ObservedObject var player: PlayerModel; let browser: Browser, finder: Finder
+    let player: PlayerModel; @ObservedObject var stand: PlayerModel.Stand; let browser: Browser, finder: Finder; @ObservedObject private var inset = Inset.shared   // only what the window itself depends on. The film's clock alone ticks twice a second, and all of Home was built anew with it
+    init(player: PlayerModel, browser: Browser, finder: Finder) { self.player = player; stand = player.stand; self.browser = browser; self.finder = finder }
     var body: some View {
         GeometryReader { g in   // the player lies directly below the browsing scene
             let h = g.size.height
@@ -26,12 +27,13 @@ struct RootView: View {
                 finder.guide.say((playing ? "The \(player.thing) stopped" : "This version isn't available", why + (o == nil ? " Try again in a little while." : " The closest version is ready below."))) } }
         func go(_ v: Version) { if let dead = ProcessInfo.processInfo.environment["TEST_DEAD"], finder.dead.isEmpty { player.open(torrent: dead, trackers: [], file: nil, title: name) } else if let u = v.url { player.open(u, title: name, at: at) } else if let h = v.infoHash { player.open(torrent: h, trackers: v.trackers, file: v.fileIndex, title: name, at: at) } }
         let type = t.type, id = e?.id ?? t.id; player.library = { [finder] in await finder.subtitles(type, id) }
-        if browser.open != nil { Preview.shared.carry(); player.show.begin(player) } else { Preview.shared.hold() }; go(v); player.last = Last(url: v.url, hash: v.infoHash, trackers: v.trackers, file: v.fileIndex, name: name, thing: player.thing, type: type, id: id, at: at, small: Self.small(t, e), kin: Kin(v)); Diary.shared.begin(t, e); follow(t, e, Kin(v))
+        if browser.open != nil { Preview.shared.carry(); player.show.begin(player) } else { Preview.shared.hold() }; go(v); player.net.note(v); player.last = Last(url: v.url, hash: v.infoHash, trackers: v.trackers, file: v.fileIndex, name: name, thing: player.thing, type: type, id: id, at: at, small: Self.small(t, e), kin: Kin(v)); Diary.shared.begin(t, e); follow(t, e, Kin(v))
     }
     static func name(_ t: Title, _ e: Episode?) -> String { e?.label ?? t.name }   // an episode goes by its own name
     static func small(_ t: Title, _ e: Episode?) -> String? { e.map { "\(t.name) · \($0.place)" } }
     /// Back into something from the history: the same version, at the same place. If it can't be had any more, the film's page opens and says so.
     func again(_ v: Visit, _ at: Double) {
+        if v.last.hash == nil, v.last.url == nil { finder.want = v.episode?.id; let wait = browser.open != nil; browser.turn(to: .history); Task { @MainActor in if wait { try? await Task.sleep(for: .milliseconds(420)) }; browser.call(v.title) }; return }   // it was begun elsewhere: its page knows the place, and finds something to play it with
         var l = v.last; l.at = at; l.tries = 0; l.name = Self.name(v.title, v.episode); l.small = Self.small(v.title, v.episode); finder.guide.say(nil); Last.adopt(Diary.scene(v.id)); run(l, v.title, v.episode)
     }
     /// Continue on a film's page: the same version at the same place, through the same opening as any other film.
@@ -55,7 +57,7 @@ struct RootView: View {
     func follow(_ t: Title, _ e: Episode?, _ k: Kin?) {
         player.better.know(t, e, player, find: { [finder] in await finder.every(t.type, e?.id ?? t.id).filter { $0.resolution != "Cinema recording" && $0.peers != 0 } }) { [finder, browser] l, v in   // another version has taken over, at the same second
             rescue(l, t, e); if browser.open == t { finder.choose(v) }; Diary.shared.begin(t, e); follow(t, e, l.kin) }
-        guard let e else { return player.onward.film(t, player) }; player.onward.follow(t, e, player, known: { [finder, browser] in browser.open == t ? finder.episodes : [] }, find: { [finder] n in await finder.closest(t.type, n.id, to: k) }) { [finder, browser] l, n in
+        guard let e else { return player.onward.film(t, player) }; player.onward.follow(t, e, player, known: { [finder, browser] in browser.open == t ? finder.episodes : [] }, find: { [finder] n in if let v = Own.shared.version(n.id) { return v }; return await finder.closest(t.type, n.id, to: k) }) { [finder, browser] l, n in
             rescue(l, t, n); if browser.open == t { finder.guide.choose(n) }; Diary.shared.begin(t, n); follow(t, n, l.kin) }
     }
     func pick(_ t: Title) { let p = NSOpenPanel(); p.message = "Choose a film to play"; if p.runModal() == .OK, let u = p.url { finder.guide.say(nil); player.thing = finder.episode == nil ? "film" : "episode"; player.gaveUp = { [finder] why, _ in Task { @MainActor in try? await Task.sleep(for: .milliseconds(650)); finder.guide.say(("This file can't be played", why)) } }; let type = t.type, id = finder.episode?.id ?? t.id; player.library = { [finder] in await finder.subtitles(type, id) }; if browser.open != nil { Preview.shared.carry(); player.show.begin(player) } else { Preview.shared.hold() }; player.open(u.path, title: t.name); player.last = Last(url: u.path, name: t.name, thing: player.thing, type: type, id: id); Diary.shared.begin(t, finder.episode) } }
@@ -160,6 +162,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
                 return nil }
             guard player.front, !e.modifierFlags.contains(.command) else { return e }; if MainActor.assumeIsolated({ player.onward.key(e) }) { return nil }
             switch e.keyCode { case 49: player.toggle(); case 123: player.skip(-10); case 124: player.skip(10); case 3: NSApp.keyWindow?.toggleFullScreen(nil); case 35: MainActor.assumeIsolated { Inset.shared.begin(player) }
+            case 125, 126: MainActor.assumeIsolated { Loud.shared.step(e.keyCode == 126 ? 0.0625 : -0.0625, player) }; case 46: MainActor.assumeIsolated { Loud.shared.hush(player) }
             case 53 where player.tray != .none: player.show(.none)
             case 53: if NSApp.keyWindow?.styleMask.contains(.fullScreen) == true { return e }; player.leave()
             default: return e }; return nil }
@@ -167,7 +170,9 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         #if TESTS
         if let dir = ProcessInfo.processInfo.environment["SNAPSHOTS"] { Task { @MainActor in await self.snapshots(dir) } }
         #endif
-        MainActor.assumeIsolated { Awake.shared.mind(player) }
+        MainActor.assumeIsolated { Awake.shared.mind(player); Remote.shared.mind(player); Own.shared.choose = { [weak self] in self?.choose(nil) }; Own.shared.look(); Own.shared.play = { [weak self] t in if let f = Own.shared.film(t.id) { self?.show(URL(fileURLWithPath: f.path)) } }; Offline.shared.back = { [browser] in if browser.problem != nil { Task { await browser.start() } } }; Offline.shared.watch()
+            Herald.shared.show = { [weak self] id in guard let self, let t = Diary.shared.visits.first(where: { $0.title.id == id })?.title else { return }; NSApp.activate(ignoringOtherApps: true); self.window.makeKeyAndOrderFront(nil); guard !self.player.front, self.browser.open?.id != id else { return }; let wait = self.browser.open != nil; self.browser.turn(to: .history); Task { @MainActor in if wait { try? await Task.sleep(for: .milliseconds(420)) }; self.browser.call(t) } }
+            owned = [Own.shared.$films.receive(on: DispatchQueue.main).sink { [finder] _ in MainActor.assumeIsolated { finder.mine() } }, NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification).sink { _ in MainActor.assumeIsolated { Own.shared.look() } }] }
         DispatchQueue.main.asyncAfter(deadline: .now() + 0.6) { Depth.shared.wake() }   // ready before the first jump
         // Back to the film that was playing when the app closed. If it doesn't start three times in a row, it is let go
         up = true; if let u = handed { handed = nil; MainActor.assumeIsolated { show(u) } }
@@ -186,16 +191,28 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
         let again = NSMenuItem(title: "Play Opening", action: #selector(replay), keyEquivalent: ""); sub.insertItem(again, at: 1); for m in [set, again] + vs.items { m.target = self }
         menu.items = [app, file, edit, view]; NSApp.mainMenu = menu
     }
+    private var owned: [AnyCancellable] = []
     private var handed: URL?, up = false   // a film that opened the app itself
     func application(_ a: NSApplication, open l: [URL]) { guard let u = OwnFile.find(l.filter(\.isFileURL)) else { return }; if up { MainActor.assumeIsolated { show(u) } } else { handed = u } }
     /// Plays a file of your own, whatever is on. It belongs to no page, so if it can't be played, the player itself says why.
-    @MainActor func show(_ u: URL) {
+    @MainActor func show(_ file: URL) { let u = URL(fileURLWithPath: Own.path(file))
         opening?.end(); NSApp.activate(ignoringOtherApps: true); window.makeKeyAndOrderFront(nil); finder.toggleQuality(false); Preview.shared.hold()
-        let n = OwnFile.name(u); player.thing = "film"; player.gaveUp = nil; player.library = nil; player.open(u.path, title: n); player.last = Last(url: u.path, name: n, thing: "film")
+        let n = OwnFile.name(u), known = Own.shared.films.first { $0.path == u.path && $0.known }; player.gaveUp = nil
+        if let known { return begin(known, at: Diary.shared.place(known.id) ?? 0, fresh: true) }
+        player.thing = "film"; player.library = nil; player.open(u.path, title: n, at: Diary.shared.place("own/" + u.path) ?? 0); player.last = Last(url: u.path, name: n, thing: "film")
+        Task { @MainActor in let f = await Own.shared.know(u); guard player.visible, player.last?.url == u.path else { return }; begin(f, at: player.time, fresh: false)   // it runs already, and only now learns its name
+            if let p = Diary.shared.place(f.id), player.time < 20, p > player.time + 30 { for _ in 0..<80 where !player.ready { try? await Task.sleep(for: .milliseconds(100)) }; if player.last?.url == u.path { player.seek(to: p) } } }
+    }
+    /// A film of your own, as what it is.
+    @MainActor private func begin(_ f: Own.Film, at: Double, fresh: Bool) {
+        let t = f.title, e = f.episode, name = RootView.name(t, e), k = Own.version(f).map { Kin($0) }; player.thing = e == nil ? "film" : "episode"; if f.known { player.library = { [finder] in await finder.subtitles(t.type, f.id) } } else { player.library = nil }
+        if fresh { player.open(f.path, title: name, at: at) } else if player.title != name { withAnimation(Motion.travel) { player.title = name } }
+        player.last = Last(url: f.path, name: name, thing: player.thing, type: f.known ? t.type : nil, id: f.id, at: at, small: RootView.small(t, e), kin: k); Diary.shared.begin(t, e)
+        if f.known, let root = (stage.host as? NSHostingView<RootView>)?.rootView { root.follow(t, e, k) }
     }
     @MainActor @objc private func choose(_ s: Any?) {
-        let p = NSOpenPanel(); p.message = "Choose a film to play"; p.canChooseDirectories = true
-        p.beginSheetModal(for: window) { [weak self] r in guard r == .OK, let u = p.url else { return }; MainActor.assumeIsolated { if let f = OwnFile.find([u]) { self?.show(f) } else { NSSound.beep() } } }
+        let p = NSOpenPanel(); p.message = "Choose a film, or the folder you keep your films in"; p.canChooseDirectories = true
+        p.beginSheetModal(for: window) { [weak self] r in guard r == .OK, let u = p.url else { return }; MainActor.assumeIsolated { if (try? u.resourceValues(forKeys: [.isDirectoryKey]))?.isDirectory == true { Own.shared.add(u); self?.browser.turn(to: .library) } else if let f = OwnFile.find([u]) { self?.show(f) } else { NSSound.beep() } } }
     }
     /// The films come to rest while the light parts in front of them.
     private func open(full: Bool) {
@@ -216,7 +233,7 @@ final class AppDelegate: NSObject, NSApplicationDelegate, NSWindowDelegate, NSMe
     static var watching: [AnyCancellable] = []
     static let quick = ProcessInfo.processInfo.environment["TEST_COUNT"] != nil
     func applicationShouldTerminateAfterLastWindowClosed(_ s: NSApplication) -> Bool { !CommandLine.arguments.contains("--self-test") }
-    func applicationWillTerminate(_ n: Notification) { MainActor.assumeIsolated { player.close() }; Torrent.quit() }
+    func applicationWillTerminate(_ n: Notification) { MainActor.assumeIsolated { player.close(quit: true) }; Torrent.quit() }
 }
 
 /// Silent check used while developing: plays, jumps around, and saves the frame shown after each jump.

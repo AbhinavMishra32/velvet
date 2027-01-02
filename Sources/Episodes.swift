@@ -11,7 +11,7 @@ final class Guide: ObservableObject {
     @Published private(set) var notice: (head: String, text: String)?   // why the last film didn't start
     @MainActor func say(_ n: (head: String, text: String)?) { if n != nil || notice != nil { withAnimation(Motion.travel) { notice = n } } }
     @Published private(set) var touched = false     // until you point at an episode, the page tells about the series
-    var chose: ((Episode) -> Void)?; private var wait: Task<Void, Never>?, sum = 0.0, turned = false
+    var title: Title?, chose: ((Episode) -> Void)?; private var wait: Task<Void, Never>?, sum = 0.0, turned = false
     var part: Part? { parts.indices.contains(at) ? parts[at] : nil }
     var told: Episode? { peek ?? (touched ? picked : nil) }
     /// Seasons in order, specials last. Very long seasons are split, so that every slice stays wide enough to point at.
@@ -86,7 +86,7 @@ enum Seasons {
 
 /// A whole season at a glance: every episode is a slice of its own picture. The one under the pointer unfolds and the others make room.
 struct Ribbon: View {
-    @ObservedObject var g: Guide; let wide: CGFloat, high: CGFloat, play: () -> Void
+    @ObservedObject private var d = Diary.shared; @ObservedObject var g: Guide; let wide: CGFloat, high: CGFloat, play: () -> Void
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             ScrollViewReader { r in ScrollView(.horizontal) { HStack(spacing: 22) { ForEach(g.parts) { p in
@@ -106,7 +106,12 @@ struct Ribbon: View {
         } }.frame(width: wide, alignment: .leading).contentShape(Rectangle())
             .onContinuousHover { if case .active(let q) = $0 { g.point(q.y <= high ? place(q.x) : nil) } else { g.point(nil) } }
             .onTapGesture { q in guard let e = place(q.x) else { return }; e.id == g.picked?.id && g.touched ? play() : g.choose(e) }
+            .contextMenu { if let t = g.title, let e = g.peek ?? g.picked, !e.upcoming { let all = g.parts.flatMap(\.list), first = all.first?.id == e.id || (e.season ?? 0) == 0
+                if d.finished.contains(e.id) { Button("Mark as Not Watched") { d.unwatched(e.id) } } else { Button("Mark as Watched") { d.watched(t, e); go(on: t, all) } }
+                if !first { Button("Watched Up to Here") { d.watched(t, e, all: all); go(on: t, all) } } } }
     }
+    /// The page moves on with you, to the episode that comes next.
+    private func go(on t: Title, _ all: [Episode]) { if let n = d.next(t, in: all) { g.choose(n) } }
 }
 
 /// One episode. Its picture never changes size: unfolding only shows more of it.
@@ -128,6 +133,7 @@ struct Slice: View {
             if e.upcoming, wide > 56 { Text(e.date!.formatted(.dateTime.day().month(.abbreviated))).font(.system(size: 11, weight: .medium)).opacity(0.75).fixedSize().padding(.bottom, 30).offset(y: on || wide >= full ? 60 : 0) }
             Text("\(e.index)").font(.system(size: wide < 26 ? 10 : 13, weight: .semibold)).monospacedDigit().fixedSize().opacity(wide < 15 ? 0 : 1).padding(.bottom, 11).offset(y: on || wide >= full ? 40 : 0)
             Image(systemName: "play.fill").font(.system(size: 24)).shadow(color: .black.opacity(0.5), radius: 8).frame(maxHeight: .infinity).offset(y: on && picked ? 0 : -high)
+            if Diary.shared.finished.contains(e.id) { Image(systemName: "checkmark").font(.system(size: wide < 40 ? 9 : 12, weight: .bold)).shadow(color: .black.opacity(0.6), radius: 4).padding(on || wide >= full ? 12 : 0).frame(width: max(1, wide), height: high, alignment: on || wide >= full ? .topTrailing : .top).offset(y: on || wide >= full ? 0 : 10).opacity(wide < 13 ? 0 : 1).accessibilityLabel("Watched") }
             LaterSign(id: e.id, visit: Diary.shared.rest(e.id), size: wide < 40 ? 11 : 16).shadow(color: .black.opacity(0.6), radius: 4).padding(on || wide >= full ? 11 : 0).frame(width: max(1, wide), height: high, alignment: on || wide >= full ? .topTrailing : .top).offset(y: on || wide >= full ? 0 : 9).opacity(wide < 13 ? 0 : 1)
         }.frame(width: max(1, wide), height: high).clipShape(shape)
             .overlay(alignment: .bottom) { Capsule().fill(Paper.ink).frame(width: min(26, max(3, wide * 0.5)), height: 3).scaleEffect(picked ? 1 : 0.001).offset(y: 9) }   // the one Play will start

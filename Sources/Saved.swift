@@ -11,14 +11,16 @@ struct Plus: View {
 
 /// Everything you put aside, as posters.
 struct Saved: View {
-    let size: CGSize, side: CGFloat, show: (Title) -> Void; @ObservedObject private var l = Library.shared
-    var body: some View { let wide = max(300, size.width - side - 2 * Page.side)
+    let size: CGSize, side: CGFloat, show: (Title) -> Void; @ObservedObject private var l = Library.shared; @ObservedObject private var own = Own.shared
+    private func grid(_ a: [Title]) -> some View { LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 210), spacing: 20)], alignment: .leading, spacing: 24) { ForEach(a) { t in Cover(t: t) { show(t) }.transition(.scale(scale: 0.9).combined(with: .opacity)) } } }
+    var body: some View { let here = own.titles, wide = max(300, size.width - side - 2 * Page.side)
         ZStack(alignment: .topLeading) {
             Paper.ground
-            if l.titles.isEmpty { VStack(alignment: .leading, spacing: 6) { Text("Your library is empty").font(.system(size: 28, weight: .bold)); Text("Click the plus beside Play to keep a film or series here.").font(.system(size: 15)).foregroundStyle(Paper.soft) }.offset(x: side + Page.side, y: size.height * 0.42) }
+            if l.titles.isEmpty, here.isEmpty { VStack(alignment: .leading, spacing: 6) { Text("Your library is empty").font(.system(size: 28, weight: .bold)); Text(own.looking ? "Looking through your films" : "Click the plus beside Play to keep a film or series here.").font(.system(size: 15)).foregroundStyle(Paper.soft); if !own.looking { Button { own.choose?() } label: { Text("Open Your Films").font(.system(size: 15, weight: .semibold)).frame(height: 36).contentShape(Rectangle()) }.buttonStyle(Press()).padding(.top, 8) } }.offset(x: side + Page.side, y: size.height * 0.42) }
             else { ScrollView { VStack(alignment: .leading, spacing: 22) {
                 Text("Library").font(.system(size: 28, weight: .bold)).accessibilityAddTraits(.isHeader)
-                LazyVGrid(columns: [GridItem(.adaptive(minimum: 150, maximum: 210), spacing: 20)], alignment: .leading, spacing: 24) { ForEach(l.titles) { t in Cover(t: t) { show(t) }.transition(.scale(scale: 0.9).combined(with: .opacity)) } }
+                if !l.titles.isEmpty { grid(l.titles) }
+                if !here.isEmpty { Text("On This Mac").font(.system(size: 20, weight: .bold)).padding(.top, l.titles.isEmpty ? 0 : 18).accessibilityAddTraits(.isHeader); grid(here) }
             }.frame(width: wide, alignment: .leading).padding(.top, 58).padding(.bottom, 40).padding(.leading, side + Page.side).frame(maxWidth: .infinity, alignment: .leading) }.scrollIndicators(.never) }
         }.foregroundStyle(Paper.ink).frame(width: size.width, height: size.height).clipped()
     }

@@ -106,7 +106,7 @@ struct Melt: View {
         ZStack(alignment: .top) {
             Group { if let glow = (open ? p.tint : nil) ?? glow { Image(decorative: glow, scale: 1).resizable().interpolation(.high).scaledToFill() } else { Color(white: 0.07) } }.frame(width: size.width, height: h)
                 .mask(alignment: .top) { VStack(spacing: 0) { Self.edge.frame(height: h * 0.62); Rectangle().frame(height: h * 1.1) }.offset(y: max(-h * 0.5, y)) }
-            if day.light { Spill(id: id, art: art, pane: size, foot: h, light: true, kind: .page).frame(width: size.width, height: Spill.rise + Spill.sheet).offset(y: h - Spill.rise + (open && !p.wide ? -r.y : h)) }   // in light mode the page turns into paper in the film's colours, below the first window. Up to there it is the same page
+            if day.light { Foot(id: id, art: art, pane: size, foot: h, light: true, kind: .page).frame(width: size.width, height: Spill.rise + Spill.sheet).offset(y: h - Spill.rise + (open && !p.wide ? -r.y : h)) }   // in light mode the page turns into paper in the film's colours, below the first window. Up to there it is the same page
         }.frame(width: size.width, height: h, alignment: .top).allowsHitTesting(false)
     }
 }
@@ -120,7 +120,8 @@ struct Brow: View {
 }
 
 /// The rest of a film's page, in the sizes of Apple's TV app and without its boxes: the people, the story, the facts, straight on the film's own colours.
-struct Page: View {
+struct Page: View, Equatable {
+    nonisolated static func == (a: Page, b: Page) -> Bool { a.on == b.on && a.near == b.near && a.cast == b.cast && a.out == b.out && a.size == b.size }
     @ObservedObject var d: Dossier; @ObservedObject var f: Finder; @ObservedObject var guide: Guide; let on: Bool, near: Bool, cast: Bool, out: Set<String>, size: CGSize, find: (String) -> Void, go: (Title, Int, CGRect) -> Void; @ObservedObject private var r = Ride.shared; @ObservedObject private var p = Preview.shared; @ObservedObject private var day = Day.shared   // near: what stands close to it has its place down here
     static let side: CGFloat = 40, peek: CGFloat = 44
     /// The film first: who is in it, what it is worth. Then others like it, and at the very end the facts.
@@ -129,7 +130,7 @@ struct Page: View {
         ScrollView(.vertical) {
             VStack(alignment: .leading, spacing: 0) {
                 Color.clear.frame(height: size.height + (day.light ? 36 : -Self.peek)).background(Grip())
-                if cast, wait || !x.people.isEmpty { head("Cast & Crew"); ZStack(alignment: .topLeading) { if wait { HStack(spacing: 20) { ForEach(0..<12, id: \.self) { _ in Circle().fill(Paper.pill.opacity(0.6)).frame(width: 98, height: 98) } }.padding(.horizontal, Self.side).padding(.vertical, 4).frame(width: size.width, height: 150, alignment: .topLeading).clipped() } else { Crowd(people: x.people, side: Self.side, find: find) } }.padding(.top, 14).padding(.bottom, 46) }   // the circles stand there first, so nothing below them jumps
+                if cast, wait || !x.people.isEmpty { head("Cast & Crew"); ZStack(alignment: .topLeading) { if wait { HStack(spacing: 20) { ForEach(0..<12, id: \.self) { _ in Circle().fill(Paper.pill.opacity(0.6)).frame(width: 98, height: 98) } }.padding(.horizontal, Self.side).padding(.vertical, 4).frame(width: size.width, height: 150, alignment: .topLeading).clipped() } else { Crowd(people: x.people, side: Self.side, find: find).equatable() } }.padding(.top, 14).padding(.bottom, 46) }   // the circles stand there first, so nothing below them jumps
                 if let t, case let rated = Rating.all(t, d.ratings), !rated.isEmpty || !d.prizes.isEmpty { let n = Honour.total(x.awards)
                     HStack(alignment: .firstTextBaseline, spacing: 10) { head(d.prizes.isEmpty ? "Ratings" : "Ratings & Awards"); if !n.isEmpty, !d.prizes.isEmpty { Text(n).font(.system(size: 13)).foregroundStyle(Paper.soft) } }
                     Worth(all: rated, prizes: d.told ? d.prizes : []).padding(.top, 20).padding(.bottom, 44) }
@@ -153,7 +154,8 @@ struct Page: View {
     static func long(_ s: String) -> String { guard let m = Int(s.prefix { $0.isNumber }), m > 0, !s.contains("h") else { return s }; return m < 60 ? "\(m)m" : m % 60 == 0 ? "\(m / 60)h" : "\(m / 60)h \(m % 60)m" }
 }
 /// What stands closest to the film, at the foot of its page, where a series has its episodes. A click, and its picture grows into the next page.
-struct Related: View {
+struct Related: View, Equatable {
+    nonisolated static func == (a: Related, b: Related) -> Bool { a.on == b.on && a.out == b.out && a.size == b.size }
     @ObservedObject var d: Dossier; let out: Set<String>, on: Bool, size: CGSize, open: (Title, Int, CGRect) -> Void
     var body: some View { let up = on && (d.seeking || !d.near.isEmpty), high = Guide.high(size.height), wide = (high * 16 / 9).rounded()
         VStack(alignment: .leading, spacing: 12) {
@@ -178,7 +180,8 @@ struct Grip: NSViewRepresentable {
 }
 
 /// Who is in it, right under Play: the quickest answer to whether a film is for you.
-struct Company: View {
+struct Company: View, Equatable {
+    nonisolated static func == (a: Company, b: Company) -> Bool { a.on == b.on && a.size == b.size }
     @ObservedObject var d: Dossier; let on: Bool, size: CGSize, find: (String) -> Void
     var body: some View { let high = Guide.high(size.height), wide = min(98, high - 38), l = d.facts.people
         VStack(alignment: .leading, spacing: 12) {
@@ -187,7 +190,8 @@ struct Company: View {
         }.frame(width: size.width, height: size.height, alignment: .bottomLeading).offset(y: on ? -64 : high + 120).animation(Motion.travel, value: on) }
 }
 /// The people. A click asks for everything they have made.
-struct Crowd: View {
+struct Crowd: View, Equatable {
+    nonisolated static func == (a: Crowd, b: Crowd) -> Bool { a.people == b.people && a.side == b.side }
     let people: [Facts.Person], side: CGFloat, find: (String) -> Void
     var body: some View { ScrollView(.horizontal) { HStack(alignment: .top, spacing: 20) { ForEach(people) { Face(p: $0, find: find) } }.padding(.horizontal, side).padding(.vertical, 4) }.scrollIndicators(.never) }
     struct Face: View {

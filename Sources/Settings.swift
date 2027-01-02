@@ -3,8 +3,8 @@ import SwiftUI
 
 /// The parts of the settings, in the order they stand on the page.
 enum Panel: String, Hashable, CaseIterable {
-    case video, audio, languages, addOns, debrid, films, chatGPT, storage, history, about
-    var name: String { switch self { case .video: "Video"; case .audio: "Audio"; case .languages: "Languages"; case .addOns: "Add-ons"; case .debrid: "Debrid"; case .films: "Film Database"; case .chatGPT: "ChatGPT"; case .storage: "Storage"; case .history: "Watch History"; case .about: "About" } }
+    case video, audio, languages, own, addOns, debrid, films, chatGPT, storage, history, about
+    var name: String { switch self { case .video: "Video"; case .audio: "Audio"; case .languages: "Languages"; case .own: "Your Films"; case .addOns: "Add-ons"; case .debrid: "Debrid"; case .films: "Film Database"; case .chatGPT: "ChatGPT"; case .storage: "Storage"; case .history: "Watch History"; case .about: "About" } }
 }
 
 /// Where on the page of the settings you are being taken. Nil is its top.
@@ -37,7 +37,7 @@ struct SettingsPage: View {
         }.foregroundStyle(Paper.ink).modifier(Daylight()).frame(width: size.width, height: size.height)
     }
     @ViewBuilder private func part(_ x: Panel) -> some View { switch x {
-        case .video: VideoSettings(); case .audio: AudioSettings(); case .languages: LanguageSettings(); case .addOns: AddOnSettings(f: f)
+        case .video: VideoSettings(); case .audio: AudioSettings(); case .languages: LanguageSettings(); case .own: OwnSettings(); case .addOns: AddOnSettings(f: f)
         case .debrid: DebridSettings(); case .films: FilmSettings(); case .chatGPT: ChatSettings()
         case .storage: StorageSettings(); case .history: HistorySettings(d: d); case .about: AboutSettings() } }
 }
@@ -94,12 +94,23 @@ private struct AudioSettings: View {
 }
 
 private struct LanguageSettings: View {
-    @AppStorage("audioLanguage") private var speech = ""; @AppStorage("textLanguage") private var text = ""
+    @AppStorage("textSize", store: Taste.store) private var size = 1.0; @AppStorage("textLook", store: Taste.store) private var look = "light"; @AppStorage("audioLanguage") private var speech = ""; @AppStorage("textLanguage") private var text = ""
     /// Yours first, then the most common ones. A language already in use is always in the list.
     private func all(_ now: String, none: String) -> [(String, String)] { var out: [String] = []; for l in Locale.preferredLanguages + ["en", "es", "fr", "de", "it", "pt", "hi", "ja", "ko", "zh", "ar", "ru", now] where !l.isEmpty && !out.contains(where: { Track.same($0, l) }) { out.append(l) }; return [("", none)] + out.map { ($0, Track.language($0)) } }
     private func line(_ name: String, none: String, _ now: Binding<String>) -> some View { let a = all(now.wrappedValue, none: none)
         return Pick(name: name, all: a, on: Binding(get: { now.wrappedValue.isEmpty ? "" : a.dropFirst().first { Track.same($0.0, now.wrappedValue) }?.0 ?? "" }, set: { now.wrappedValue = $0 })) }
-    var body: some View { line("Audio Language", none: "Original Language", $speech); line("Subtitles", none: "Off", $text); Aside("Used whenever a title offers them.") }
+    var body: some View { line("Audio Language", none: "Original Language", $speech); line("Subtitles", none: "Off", $text); Aside("Used whenever a title offers them.").padding(.bottom, 10)
+        Pick(name: "Subtitle Size", all: [(0.8, "Small"), (1.0, "Standard"), (1.3, "Large"), (1.65, "Extra Large")], on: $size); Pick(name: "Subtitle Look", all: [("light", "White"), ("warm", "Warm, as in a Cinema"), ("plate", "On a Dark Plate")], on: $look) }
+}
+
+/// The folders your films lie in.
+private struct OwnSettings: View {
+    @ObservedObject private var own = Own.shared
+    var body: some View {
+        ForEach(own.folders, id: \.self) { p in let n = own.films.filter { $0.path.hasPrefix(p + "/") }.count; Entry(name: (p as NSString).lastPathComponent, note: !FileManager.default.fileExists(atPath: p) ? "Not connected" : n == 0 ? own.looking ? "Looking" : "Nothing found yet" : n == 1 ? "1 film or episode" : "\(n) films and episodes") { Word(name: "Remove") { own.remove(p) }.accessibilityLabel("Remove \((p as NSString).lastPathComponent)") } }
+        Entry(name: own.folders.isEmpty ? "A folder of films" : "Another folder") { Word(name: "Choose") { own.choose?() } }
+        Aside("Velvet finds out what each film is and gives it its page. Your files stay where they are. Only the names of the films are looked up.")
+    }
 }
 
 private struct AddOnSettings: View {
@@ -184,9 +195,13 @@ private struct StorageSettings: View {
 }
 
 private struct HistorySettings: View {
-    @ObservedObject var d: Diary; @AppStorage("history") private var history = true
+    @ObservedObject var d: Diary; @AppStorage("history") private var history = true; @AppStorage("alerts") private var alerts = true; @ObservedObject private var bring = Bring.shared
     var body: some View {
         Turn(name: "Save Watch History", note: "Keeps your place in everything you watch. Stored only on this Mac.", on: $history)
+        Turn(name: "New Episodes", note: "Tells you when the next episode of a show you watch is out.", on: $alerts)
+        Entry(name: "From Stremio", note: "Your library and everything you have seen") { Word(name: bring.busy ? "Stop" : "Bring Over") { bring.busy ? bring.stop() : bring.stremio() } }
+        Entry(name: "From Trakt", note: "Out of the export you can download there") { Word(name: "Choose File", off: bring.busy) { bring.trakt() } }
+        if !bring.note.isEmpty { Aside(bring.note).padding(.bottom, 10).transition(.opacity) }
         Erase(name: "Clear Watch History", said: d.visits.isEmpty ? "Nothing Saved" : "", button: "Clear", ask: "Clear your watch history?", warn: "Every title and the place you stopped will be removed from this Mac. This can\u{2019}t be undone.", off: d.visits.isEmpty) { d.clear() } }
 }
 

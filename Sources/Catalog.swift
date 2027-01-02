@@ -257,7 +257,7 @@ final class Browser: ObservableObject {
     @MainActor func start() async {
         problem = nil
         let r = await Shelves.rows(Diary.shared.visits)
-        guard !r.rows.isEmpty else { problem = "Couldn't load titles. Check your internet connection."; return }
+        guard !r.rows.isEmpty else { problem = Offline.shared.down ? "You\u{2019}re offline" : "Couldn\u{2019}t load titles. Check your internet connection."; return }
         rows = r.rows; marquee = r.lead; await take(Premiere.kept(Diary.shared.visits)); if let h = hero { await load(h, sharp: true) }; look()
         try? await Task.sleep(for: .milliseconds(500)); withAnimation(Motion.travel) { arrived = true }; listen()
         for x in r.rows { if let t = x.like { let near = await Alike.of(t, among: Array(Shelves.pool.values), leaving: Set(Diary.shared.visits.map(\.title.id)), calm: true); if near.count > 6, let k = rows.firstIndex(where: { $0.id == x.id }) { rows[k].titles = [t] + near.prefix(18) } } }   // what truly stands close to what you watched, worked out while the row is still out of sight

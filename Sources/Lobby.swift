@@ -1,7 +1,8 @@
 import SwiftUI
 
 /// Home. A few films open it, one at a time, and below them come rows of posters for as long as you like. The page itself is nearly black: the only light on it comes from the film you are at.
-struct Lobby: View {
+struct Lobby: View, Equatable {
+    nonisolated static func == (a: Lobby, b: Lobby) -> Bool { a.size == b.size && a.side == b.side && a.lift == b.lift }   // the rest are objects that speak for themselves, and what is pressed. Without this, all of Home was built anew with every change of anything around it
     @ObservedObject var b: Browser; @ObservedObject var d: Diary; let size: CGSize, side: CGFloat, lift: CGFloat, play: (Visit, Double) -> Void, start: (Title, Hall.Seat?) -> Void
     @ObservedObject private var hall = Hall.shared; @ObservedObject private var day = Day.shared
     static let inset: CGFloat = 40, dark = Color(red: 0.118, green: 0.114, blue: 0.112)
@@ -303,7 +304,7 @@ private struct Midway: View {
                     HStack(spacing: 7) { Image(systemName: "play.fill").font(.system(size: 10)); ZStack(alignment: .leading) { Capsule().fill(.white.opacity(0.35)); Capsule().fill(.white).frame(width: max(4, 26 * v.share)) }.frame(width: 26, height: 4); Text((v.episode.map { "S\($0.season ?? 0), E\($0.index) · " } ?? "") + Resume.short(v.long - v.at)).font(.system(size: 12, weight: .semibold)).monospacedDigit().lineLimit(1) }.opacity(0.8).frame(height: 16)
                 }.foregroundStyle(box.image == nil ? Paper.ink : .white).padding(.horizontal, 13).padding(.bottom, 14)
             }.frame(width: 215, height: 150).overlay(alignment: .topTrailing) { LaterSign(id: v.last.key, visit: v).foregroundStyle(.white).shadow(color: .black.opacity(0.6), radius: 4).padding(11) }.clipShape(shape).overlay { shape.strokeBorder(.white.opacity(hand.on ? 0.4 : 0.1), lineWidth: hand.on ? 0.8 : 0.5) } }.buttonStyle(Press(deep: 0.97)).overlay(alignment: .bottomTrailing) { Dots(bright: hand.on, plain: box.image == nil) { LaterMenu(v: v); Button(v.title.type == "series" ? "Go to Show" : "Go to Film") { show(own.at) }; Button("Play from the Beginning") { play(0) }; Divider(); Button("Remove from History") { remove() } } }.shadow(color: Paper.fall.opacity(hand.on ? 1 : 0), radius: 16, y: 10).scaleEffect(hand.on ? 1.045 : 1).onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { own.at = $0 }.onHover { h in withAnimation(h ? Motion.reach : Motion.sink) { hand.on = h } }
-                .contextMenu { Button("Continue") { play(v.at) }; LaterMenu(v: v); Button(v.title.type == "series" ? "Go to Show" : "Go to Film") { show(own.at) }; Button("Play from the Beginning") { play(0) }; Divider(); Button("Remove from History") { remove() } }.accessibilityLabel("Continue \(v.title.name)")
+                .contextMenu { Button("Continue") { play(v.at) }; LaterMenu(v: v); Button(v.title.type == "series" ? "Go to Show" : "Go to Film") { show(own.at) }; Button("Play from the Beginning") { play(0) }; Divider(); Button("Mark as Watched") { Diary.shared.watched(v.title, v.episode) }; Button("Remove from History") { remove() } }.accessibilityLabel("Continue \(v.title.name)")
                 .task(id: v.title.id) { async let a: Void = box.melt(v.title.background ?? v.title.art, CGSize(width: 215, height: 150)); async let l: Void = logo.load(v.title.logo ?? "https://images.metahub.space/logo/medium/\(v.title.id)/img", 420, clear: false); own.written = Written.has(v.title) ?? false; _ = await (a, l); if Written.has(v.title) == nil { let i = await Images.shared.load(v.title.background ?? v.title.art, 960), w = await Written.read(v.title, i); withAnimation(Motion.small) { own.written = w } } }
         }
     }

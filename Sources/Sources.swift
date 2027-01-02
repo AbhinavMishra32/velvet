@@ -64,6 +64,7 @@ struct Version: Identifiable {
     mutating func miss() { guard !missed, held == nil else { return }; missed = true; score -= Self.deep }
     private(set) var missed = false; private static let deep = 5_000_000
     private(set) var pack = ""   // how a disc packs its sound: TrueHD, DTS
+    private(set) var make = Make.plain   // what it was made from
     let tongues: [String], many: Bool   // the languages it says it has; many: it only says there are several
     var talk: String { Tongues.said(tongues, many: many, first: Tongues.mine) }
     /// Can be heard in a language. "Several" only counts where they are not listed. Copies that name none are taken for English, the way they are named.
@@ -97,12 +98,12 @@ struct Version: Identifiable {
         let plus = has("ddpa?|ddp[ .]?[257][ .][01]|ddpa?[257][ .][01]|dd\\+|dd\\+[ .]?[257][ .][01]|e-?ac-?3"), basic = has("ac3|dd[ .]?[25][ .][01]|aac|aac[ .]?[257][ .][01]"), pure = has("truehd|true-hd"), disc = pure || has("dts|dts-?hd|dts-?x|dts-?hd[ .]ma")
         if has("atmos|ddpa|ddpa[57][ .]1"), !disc || plus || pure { sound = "Atmos"; score += 150 } else if plus || pure || channels == "7.1" || channels == "5.1", !disc || pure { sound = "Surround"; score += 60 }
         pack = pure ? "TrueHD" : plus || !disc ? "" : has("dts[ .:-]?x") ? "DTS:X" : has("dts[ .-]?hd|dts[ .-]?hd[ .-]?ma|dts[ .-]?ma") ? "DTS-HD" : "DTS"
-        origin = has("remux") ? "Disc copy" : has("blu-?ray|bdrip|brrip|uhd") ? "From Blu-ray" : has("web|web-?dl|web-?rip") ? "From streaming" : ""
+        make = Make.read([r.behaviorHints?.filename, r.title, r.description].compactMap { $0 }.joined(separator: "\n"), tags: r.name ?? ""); origin = make.origin
         if disc, !pure, !plus, !basic { sound = "Disc audio"; blocked = "Sound not supported yet" }
         if has("av1") { blocked = "Not supported on this Mac" }
-        if has("cam|camrip|hdcam|telesync|hdts|telecine") { score -= 10000; resolution = "Cinema recording" }
+        if make.poor { score -= make == .cam ? 10000 : 6000; resolution = make.instead; picture = "" }
         if let b = r.behaviorHints?.videoSize { bytes = b } else if let (n, u) = number("([0-9]+(?:\\.[0-9]+)?)\\s*(gb|mb|gib|mib)(?![a-z])") { bytes = n * (u.hasPrefix("g") ? 1e9 : 1e6) }
-        score += Int(min(bytes / 1e9, 25)) + (origin == "Disc copy" ? 8 : origin == "From streaming" ? 5 : 0)   // more data for the same picture is a better picture
+        score += Int(min(bytes / 1e9, 25)) + (make == .remux ? 8 : make == .web ? 5 : 0)   // more data for the same picture is a better picture
         if has("vp9") { blocked = "Not supported on this Mac" }; if has("h-?sbs|half-?sbs|h-?ou|half-?ou") { score -= 10000 }
         if isTorrent { peers = (number("👤\\s*([0-9]+)") ?? number("(?:seeders|seeds|peers)[: ]+([0-9]+)")).map { Int($0.0) }; if let p = peers { toll = (p == 0 ? 6000 : p < 5 ? 1500 : p < 15 ? 40 : 0) + (bytes > 25e9 && p < 40 ? 1200 : 0); score -= toll } }
         if r.url != nil, let m = (r.name ?? "").firstMatch(of: #/\[(RD|TB|PM|AD)\s?(\+|⚡|download)/#) { if m.2 == "download" { score -= 1500 } else { held = ["RD": "Real-Debrid", "TB": "TorBox", "PM": "Premiumize", "AD": "AllDebrid"][String(m.1)] } }   // an add-on with a debrid service of its own says so like this
@@ -200,7 +201,7 @@ final class Finder: ObservableObject {
         if let t = tongue { good = good.filter { $0.speaks(t) } }
         match = kin.flatMap { k in good.map { ($0, $0.like(k)) }.max { ($0.1, $0.0.score) < ($1.1, $1.0.score) }?.0 }
         let id = spot, seen = Diary.shared.visits.first { $0.last.key == id }; played = seen.flatMap { s in good.first { s.last.hash != nil ? $0.infoHash == s.last.hash && $0.fileIndex == s.last.file : $0.url != nil && $0.url == s.last.url } }
-        here = MainActor.assumeIsolated { let l = Later.shared; return [played].compactMap { $0 }.first { l.has($0, id, long: seen?.long) } ?? good.first { l.has($0, id, long: seen?.long) } }
+        here = good.first { $0.source == "This Mac" } ?? MainActor.assumeIsolated { let l = Later.shared; return [played].compactMap { $0 }.first { l.has($0, id, long: seen?.long) } ?? good.first { l.has($0, id, long: seen?.long) } }
         let clear = good.contains { ["4K", "1080p", "720p"].contains($0.resolution) }, groups = Dictionary(grouping: good.filter { !clear || ["4K", "1080p", "720p"].contains($0.resolution) || $0.id == match?.id || $0.id == here?.id || $0.id == played?.id }, by: Self.mark)
         let want = tongue ?? mine
         kinds = groups.compactMap { k, l in guard let top = l.max(by: { $0.score < $1.score }) else { return nil }
@@ -234,9 +235,15 @@ final class Finder: ObservableObject {
     static let grow: Animation? = Motion.calm ? nil : .spring(response: 0.36, dampingFraction: 0.86)
     @MainActor func toggleQuality(_ on: Bool? = nil) { let o = on ?? !quality; if o, !quality { every = false; if Debrid.on { refresh() } }; withAnimation(Self.grow) { quality = o } }
     @MainActor func opened(_ t: Title?) {
-        guard t != title else { return }; work?.cancel(); eager = false; title = t; if t == nil { return }; note = ""; versions = []; episodes = []; episode = nil; quality = false; dead = []; guide.clear(); guide.chose = { [weak self] in self?.pick($0) }; load()
+        guard t != title else { return }; work?.cancel(); eager = false; title = t; if t == nil { return }; note = ""; versions = []; episodes = []; episode = nil; quality = false; dead = []; guide.clear(); guide.title = t; guide.chose = { [weak self] in self?.pick($0) }; load()
     }
     @MainActor func pick(_ e: Episode) { episode = e; load() }
+    /// Your own copy of something, if this device keeps a folder of films, see `Own`.
+    @MainActor static var own: @MainActor (String?) -> Version? = { _ in nil }
+    /// Nothing that could play this, and nobody to ask.
+    var bare: Bool { sources.isEmpty && best == nil }
+    /// A film of your own was found while its page is open.
+    @MainActor func mine() { guard title != nil, !versions.contains(where: { $0.source == "This Mac" }), let v = Self.own(spot) else { return }; withAnimation(Motion.travel) { versions.insert(v, at: 0) } }
     @MainActor private func load() {
         work?.cancel(); versions = []; chosen = nil; tongue = nil; guard let t = title else { return }; kin = Diary.shared.kin(t); searching = !sources.isEmpty
         work = Task { @MainActor in
@@ -244,7 +251,7 @@ final class Finder: ObservableObject {
                 Task { @MainActor in let n = await Seasons.names(t, e); guard title == t, !n.isEmpty else { return }; episodes = episodes.map { $0.named(n) }; episode = episode?.named(n); guide.name(n) }
                 Task { @MainActor in let x = await Seasons.extras(t); guard title == t, !x.isEmpty else { return }; episodes = episodes.map { $0.filled(x) }; episode = episode?.filled(x); guide.fill(x) } }
             if t.type == "series", episode == nil { searching = false; return }
-            let id = episode?.id ?? t.id
+            let id = episode?.id ?? t.id; if let v = Self.own(id) { versions = [v] }   // your own copy is there before anybody is asked
             await withTaskGroup(of: [Version].self) { g in   // each source appears as soon as it answers
                 for s in sources where s.plays != false && s.handles(t.type, id) { g.addTask { await s.streams(t.type, id) } }
                 for await v in g where !Task.isCancelled { withAnimation(Motion.travel) { versions = (versions + v).sorted { ($0.blocked == nil ? 1 : 0, $0.score) > ($1.blocked == nil ? 1 : 0, $1.score) } } }

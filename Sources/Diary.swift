@@ -3,7 +3,7 @@ import SwiftUI
 /// One sitting with a film: what it was, when, which parts ran, and the exact place it stopped. Each has its own small file, so noting a place never rewrites the rest.
 struct Visit: Codable, Identifiable {
     var id = UUID(); var title: Title, episode: Episode?, last: Last   // last knows how to start exactly this version again
-    var began = Date(), ended = Date(), at = 0.0, long = 0.0, parts: [[Double]] = []
+    var began = Date(), ended = Date(), at = 0.0, long = 0.0, parts: [[Double]] = [], told: Bool?   // told: you said so, or it came from elsewhere. It counts, but it was no evening here
     var seen: Double { parts.reduce(0) { $0 + $1[1] - $1[0] } }
     var done: Bool { long > 0 && at > long * 0.94 }
     var share: Double { long > 0 ? min(1, max(0, at / long)) : 0 }
@@ -24,7 +24,8 @@ final class Diary: ObservableObject {
             if -id.timeIntervalSinceNow < 6 * 86400 { return id.formatted(.dateTime.weekday(.wide)) }
             return c.isDate(id, equalTo: Date(), toGranularity: .year) ? id.formatted(.dateTime.weekday(.wide).day().month(.wide)) : id.formatted(.dateTime.day().month(.wide).year()) } }
     static let shared = Diary()
-    @Published private(set) var visits: [Visit] = [] { didSet { let c = Calendar.current; days = Dictionary(grouping: visits) { c.startOfDay(for: $0.ended) }.map { Day(id: $0.key, visits: $0.value) }.sorted { $0.id > $1.id } } }   // newest first
+    @Published private(set) var visits: [Visit] = [] { didSet { let c = Calendar.current; days = Dictionary(grouping: visits.filter { $0.told != true }) { c.startOfDay(for: $0.ended) }.map { Day(id: $0.key, visits: $0.value) }.sorted { $0.id > $1.id }; var k = Set<String>(); finished = Set(visits.filter { k.insert($0.last.key).inserted && $0.done }.map(\.last.key)) } }   // newest first
+    private(set) var finished = Set<String>()   // everything whose last sitting went to the end
     @Published private(set) var days: [Day] = []
     private(set) var who: (title: Title, episode: Episode?)?; private var now: Visit?, written = Date.distantPast; private weak var kept: CGImage?
     private static let test = ProcessInfo.processInfo.environment["TEST_HISTORY"]; static let off = test == nil && ProcessInfo.processInfo.environment["SNAPSHOTS"] != nil
@@ -79,4 +80,20 @@ final class Diary: ObservableObject {
         guard let v = visits.first(where: { $0.title.id == t.id && $0.episode != nil }), let i = all.firstIndex(where: { $0.id == v.episode?.id }) else { return nil }
         guard v.done else { return all[i] }; return all.indices.contains(i + 1) && !all[i + 1].upcoming && all[i + 1].season != 0 ? all[i + 1] : all[i]
     }
+}
+/// What you tell it yourself. Only the Mac has this so far: the phone takes the class above as it is.
+extension Diary {
+    /// Takes over what was seen elsewhere, or what you say you have seen. What this Mac knows better stays as it is.
+    @MainActor @discardableResult func settle(_ l: [Bring.Seen], firm: Bool = false) -> Int {
+        let have = Dictionary(visits.map { ($0.last.key, $0) }, uniquingKeysWith: { a, _ in a }); var new: [Visit] = []
+        for s in l { let id = s.episode?.id ?? s.title.id; if let h = have[id], h.done || !firm && h.ended >= s.when { continue }
+            var v = Visit(title: s.title, episode: s.episode, last: Last(name: s.episode?.label ?? s.title.name, thing: s.episode == nil ? "film" : "episode", type: s.title.type, id: id, at: s.at)); v.began = s.when; v.ended = s.when; v.at = s.at; v.long = s.long; v.told = true; new.append(v); Self.write(v, nil) }
+        if !new.isEmpty { withAnimation(Motion.travel) { visits = (visits + new).sorted { $0.ended > $1.ended } } }; return new.count
+    }
+    /// You have seen this one, and with `all` everything before it as well.
+    @MainActor func watched(_ t: Title, _ e: Episode?, all: [Episode] = []) {
+        let now = Date(), before = e.flatMap { e in all.firstIndex { $0.id == e.id } }.map { all[..<$0].filter { ($0.season ?? 0) > 0 && !$0.upcoming } } ?? []
+        settle(before.reversed().enumerated().map { k, x in .init(title: t, episode: x, when: now.addingTimeInterval(-Double(k + 1)), at: 2700, long: 2700) } + [.init(title: t, episode: e, when: now, at: 2700, long: 2700)], firm: true); Later.shared.watched(e?.id ?? t.id)
+    }
+    @MainActor func unwatched(_ id: String) { for v in visits where v.last.key == id && v.done { remove(v) } }
 }
